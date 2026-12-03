@@ -1,0 +1,14 @@
+#!/bin/sh
+# Bring up the speaker at startup, using /opt/altos-audio/step (load audio modules, start the audio processor, route).
+# A start that never finished (crash or hang) leaves "trying" behind, and then sound stays off, so the phone always starts.
+# To retry after that: echo ok > /var/lib/altos/audio-start. To turn sound off: touch /etc/altos/no-audio.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin; G=/var/lib/altos/audio-start; S=/opt/altos-audio/step; L=/run/altos-audio.log
+log() { echo "altos-audio: $*" > /dev/kmsg; }
+[ -x $S ] || exit 0
+[ -e /etc/altos/no-audio ] && { log "off (/etc/altos/no-audio)"; exit 0; }
+[ "$(cat $G 2>/dev/null)" = trying ] && { log "the last start did not finish, so sound stays off"; exit 0; }
+for i in $(seq 1 60); do pidof pd-mapper >/dev/null && [ "$(cat /sys/bus/msm_subsys/devices/subsys0/state)" = ONLINE ] && break; sleep 2; done
+echo trying > $G; sync
+if $S 1 > $L 2>&1 && $S 2 >> $L 2>&1 && $S route >> $L 2>&1; then echo ok > $G; log "speaker ready"
+else echo failed > $G; log "failed, see $L"; fi
+sync

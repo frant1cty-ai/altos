@@ -1,0 +1,202 @@
+// altos-texts: touch screen for text messages. Reads the store written by altos-sms, sends through /usr/bin/sms.
+// It holds a lock on TAPFILE while it runs: altos-term passes taps on to programs only while that lock is held.
+// Nothing is sent without a tap on Send (or Ctrl+S). Enter only makes a new line. Nothing is ever resent by itself.
+#define _GNU_SOURCE
+#define TEST
+#include "altos-sms.c"
+#undef TEST
+#include <locale.h>
+#include <wchar.h>
+#include <termios.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#ifndef SMSCMD
+#define SMSCMD "/usr/bin/sms"
+#endif
+#ifndef TAPFILE
+#define TAPFILE "/run/altos-tap"
+#endif
+#define MAXC 240
+#define MAXR 120
+#define MAXT 1224
+enum { BG=0x141413, BAR=0x262523, KEY=0x3a3936, ACC=0xd97757, FG=0xeae6de, DIM=0x9a958a, RED=0xf06e5a, WHITE=0xffffff };
+struct cell { uint32_t c[3]; int w,fg,bg,bold; };
+static struct cell G[MAXR][MAXC]; static int R=36,C=60;
+struct item { int in,line; long t; char who[48]; char *text; };
+static struct item *M; static int NM;
+struct thread { char key[48],who[48]; int last,unread; };
+static struct thread *H; static int NH;
+struct draft { struct draft *next; char key[48]; uint32_t t[MAXT+1]; int n,cur; char note[160]; int bad; };
+static struct draft *drafts;
+enum { LIST, THREAD, NEW }; static int view=LIST; static char cur_key[48];
+static struct draft todr; static int focus_to; // the To field of a new text, and whether it has the keys
+static int scroll_,maxscroll; static volatile sig_atomic_t stop_,resized=1;
+static pid_t spid; static int sfd=-1; static struct draft *sdr; static char sto[48];
+static struct timespec sstat; static off_t ssize=-1; static ino_t sino; static char lmsg[160];
+static long ms(void){ struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec*1000L+t.tv_nsec/1000000; }
+
+// ---- data ----
+// +1 250 555 0123 and 250 555 0123 are the same conversation
+static void mkkey(const char *who,char *o){ const char *d=who+(*who=='+'); size_t n=strlen(d); snprintf(o,48,"%s",n>=10&&strspn(d,"0123456789")==n?d+n-10:who); }
+static int dialable(const char *w){ w+=(*w=='+'); size_t n=strlen(w); return n>=3&&n<=20&&strspn(w,"0123456789")==n; }
+static struct draft *draft(const char *key){ struct draft *d; for(d=drafts;d;d=d->next) if(!strcmp(d->key,key)) return d; d=calloc(1,sizeof *d); if(!d) exit(1); snprintf(d->key,48,"%s",key); d->next=drafts; return drafts=d; }
+static struct thread *thread(const char *key){ for(int i=0;i<NH;i++) if(!strcmp(H[i].key,key)) return &H[i]; return 0; }
+static int readmark(const char *key){ FILE *f=fopen(STORE "/read","r"); int v=0,n; char l[128]; if(!f) return 0; while(fgets(l,sizeof l,f)){ l[strcspn(l,"\n")]=0; char *e; n=strtol(l,&e,10); if(*e==' '&&!strcmp(e+1,key)) v=n; } fclose(f); return v; }
+static void markread(const char *key){ struct thread *t=thread(key); if(!t||!t->unread) return; int top=0; for(int i=0;i<NM;i++){ char k[48]; mkkey(M[i].who,k); if(!strcmp(k,key)&&M[i].line>top) top=M[i].line; }
+  int fd=open(STORE "/read.new",O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600); if(fd<0) return; FILE *o=fdopen(fd,"w"),*f=fopen(STORE "/read","r"); char l[128];
+  if(f){ while(fgets(l,sizeof l,f)){ char *e; strtol(l,&e,10); l[strcspn(l,"\n")]=0; if(*e==' '&&strcmp(e+1,key)) fprintf(o,"%s\n",l); } fclose(f); }
+  fprintf(o,"%d %s\n",top,key); int bad=fflush(o)||fsync(fd); if(fclose(o)) bad=1; if(!bad&&!rename(STORE "/read.new",STORE "/read")) t->unread=0; }
+static int newest(const void *a,const void *b){ return ((const struct thread*)b)->last-((const struct thread*)a)->last; }
+static int load(void){ // 1 if anything changed. Same rules as "altos-sms list": duplicates dropped, parts joined
+  struct stat st; if(stat(STORE "/messages",&st)) memset(&st,0,sizeof st);
+  if(st.st_size==ssize&&st.st_ino==sino&&st.st_mtim.tv_sec==sstat.tv_sec&&st.st_mtim.tv_nsec==sstat.tv_nsec) return 0;
+  ssize=st.st_size; sino=st.st_ino; sstat=st.st_mtim;
+  for(int i=0;i<NM;i++) free(M[i].text); free(M); free(H); M=0; H=0; NM=NH=0;
+  FILE *f=fopen(STORE "/messages","re"); if(!f) return 1; flock(fileno(f),LOCK_SH);
+  struct msg *a=0; char **raw=0,*l=0; int *ln=0,n=0,cap=0,line=0; size_t z=0;
+  while(getline(&l,&z,f)>0){ line++; char *cp=strdup(l); if(n==cap){ cap=cap?cap*2:64; a=realloc(a,cap*sizeof *a); raw=realloc(raw,cap*sizeof *raw); ln=realloc(ln,cap*sizeof *ln); } if(!cp||!a||!raw||!ln) exit(1);
+    if(parse(l,&a[n])){ free(cp); continue; }
+    int dup=0; char *pa=strchr(cp+3,' '); if(a[n].in&&pa) for(int i=n-1;i>=0&&i>n-200&&!dup;i--) if(a[i].in){ char *pb=strchr(raw[i]+3,' '); dup=pb&&!strcmp(pa,pb); }
+    if(dup){ free(cp); continue; } ln[n]=line; raw[n++]=cp; }
+  free(l); fclose(f); char *used=calloc(n+1,1); M=calloc(n+1,sizeof *M); H=calloc(n+1,sizeof *H); if(!used||!M||!H) exit(1);
+  for(int i=0;i<n;i++){ if(used[i]) continue; struct item *m=&M[NM++]; m->in=a[i].in; m->t=a[i].t; m->line=ln[i]; snprintf(m->who,48,"%s",a[i].who);
+    char *b=malloc((size_t)a[i].total*1030+1); if(!b) exit(1); int k=0;
+    for(int q=1;q<=a[i].total;q++){ int hit=-1; if(a[i].total==1) hit=i; else for(int j=i;j<n;j++) if(SAME(i,j)&&a[j].seq==q){ if(hit<0) hit=j; used[j]=1; if(ln[j]>m->line) m->line=ln[j]; }
+      k+=sprintf(b+k,"%s",hit<0?"[part missing]":a[hit].text); } m->text=b; }
+  for(int i=0;i<n;i++) free(raw[i]); free(raw); free(ln); free(a); free(used);
+  for(int i=0;i<NM;i++){ char k[48]; mkkey(M[i].who,k); struct thread *t=thread(k); if(!t){ t=&H[NH++]; strcpy(t->key,k); } strcpy(t->who,M[i].who); t->last=i; }
+  for(int i=0;i<NH;i++){ int r=readmark(H[i].key); for(int j=0;j<NM;j++){ char k[48]; mkkey(M[j].who,k); if(M[j].in&&M[j].line>r&&!strcmp(k,H[i].key)) H[i].unread++; } }
+  qsort(H,NH,sizeof *H,newest); return 1; }
+
+// ---- drawing: everything goes into G, then out in one write ----
+struct zone { int r0,r1,c0,c1,act,arg; }; static struct zone Z[MAXR+8]; static int NZ;
+enum { A_NONE, A_CLOSE, A_NEW, A_OPEN, A_BACK, A_SEND, A_TO, A_TEXT };
+static void zone(int r0,int r1,int c0,int c1,int act,int arg){ if(NZ<MAXR+8) Z[NZ++]=(struct zone){r0,r1,c0,c1,act,arg}; }
+static void fill(int r0,int r1,int c0,int c1,int bg){ for(int r=r0<0?0:r0;r<r1&&r<R;r++) for(int c=c0<0?0:c0;c<c1&&c<C;c++) G[r][c]=(struct cell){{' ',0,0},1,FG,bg,0}; }
+static void band(int r,int c0,int c1,uint32_t ch,int fg,int bg){ if(r>=0&&r<R) for(int c=c0<0?0:c0;c<c1&&c<C;c++) G[r][c]=(struct cell){{ch,0,0},1,fg,bg,0}; }
+static void box(int r0,int r1,int c0,int c1,int col,int bg){ band(r0,c0,c1,0x2584,col,bg); fill(r0+1,r1-1,c0,c1,col); band(r1-1,c0,c1,0x2580,col,bg); }
+static int width(uint32_t c){ int w=wcwidth(c); return w<0?1:w; }
+static int putc_(int r,int c,int end,uint32_t ch,int fg,int bold){ int w=width(ch); if(r<0||r>=R) return w;
+  if(!w){ if(c>0&&c<=C){ struct cell *p=&G[r][c-1]; if(!p->w&&c>1) p--; if(!p->c[1]) p->c[1]=ch; else if(!p->c[2]) p->c[2]=ch; } return 0; }
+  if(c<0||c+w>end||c+w>C) return w; G[r][c].c[0]=ch; G[r][c].c[1]=G[r][c].c[2]=0; G[r][c].w=w; G[r][c].fg=fg; G[r][c].bold=bold; if(w==2) G[r][c+1].w=0; return w; }
+static int dec(const char *s,uint32_t *o,int max){ int n=0; const uint8_t *p=(const void*)s; while(*p&&n<max){ uint32_t c=*p++; int k=c<0x80?0:c<0xE0?1:c<0xF0?2:3; if(k) c&=0x3F>>k; while(k--&&(*p&0xC0)==0x80) c=c<<6|(*p++&63); o[n++]=c; } return n; }
+static int puts_(int r,int c,int end,const char *s,int fg,int bold){ uint32_t u[600]; int n=dec(s,u,600),i; for(i=0;i<n;i++){ if(u[i]=='\n') u[i]=' '; if(c+width(u[i])>end){ if(c>0) putc_(r,c-1,end,0x2026,fg,bold); break; } c+=putc_(r,c,end,u[i],fg,bold); } return c; }
+static void button(int r,int c0,int c1,const char *s,int col,int fg,int bg,int act){ box(r,r+3,c0,c1,col,bg); puts_(r+1,c0+(c1-c0-(int)strlen(s))/2,c1,s,fg,1); zone(r,r+3,c0,c1,act,0); }
+// next line of wrapped text: returns its end; *nx is where the following line starts. Never 0 progress.
+static int wrap(const uint32_t *u,int n,int i,int w,int *nx){ int x=0,sp=-1; for(int j=i;j<n;j++){ if(u[j]=='\n'){ *nx=j+1; return j; } int k=width(u[j]); if(x+k>w&&j>i){ if(u[j]==' '){ *nx=j+1; return j; } if(sp>i){ *nx=sp+1; return sp; } *nx=j; return j; } x+=k; if(u[j]==' ') sp=j; } *nx=n; return n; }
+static void when(long t,char *o,int full){ time_t a=t,b=time(0); struct tm x,y; *o=0; if(!localtime_r(&a,&x)||!localtime_r(&b,&y)) return; int today=x.tm_year==y.tm_year&&x.tm_yday==y.tm_yday; strftime(o,32,today?"%H:%M":full?(x.tm_year==y.tm_year?"%b %e %H:%M":"%b %e %Y %H:%M"):(x.tm_year==y.tm_year?"%b %e":"%b %Y"),&x); }
+static int utf8out(const uint32_t *u,int n,char *o,int max){ struct buf b={o,0,max}; o[0]=0; for(int i=0;i<n;i++) put(&b,u[i]); return b.n; }
+static int curr=-1,curc;
+static void header(const char *l,int lact,const char *t,const char *rr,int ract){ fill(0,4,0,C,BAR); button(0,1,10,l,KEY,FG,BAR,lact); puts_(1,12,C-11,t,WHITE,1); if(rr) button(0,C-10,C-1,rr,ACC,WHITE,BAR,ract); band(3,0,C,0x2584,BG,BAR); }
+static void drawlist(void){ int top=4,per=4,vis=(R-top)/per; header("Close",A_CLOSE,"Texts","New",A_NEW); maxscroll=NH>vis?NH-vis:0; if(scroll_>maxscroll) scroll_=maxscroll;
+  if(!NH) puts_(R/2,(C-12)/2,C,"No texts yet",DIM,0);
+  for(int i=0;scroll_+i<NH&&top+i*per<R;i++){ struct thread *t=&H[scroll_+i]; struct item *m=&M[t->last]; int r=top+i*per; char w[40],p[700]; when(m->t,w,0);
+    if(t->unread) putc_(r+1,1,C,0x25CF,ACC,0);
+    puts_(r+1,3,C-14,t->who,t->unread?WHITE:FG,1); puts_(r+1,C-2-(int)strlen(w),C,w,t->unread?ACC:DIM,0);
+    struct draft *d=draft(t->key); if(d->n){ snprintf(p,sizeof p,"Draft: "); utf8out(d->t,d->n<80?d->n:80,p+7,600); } else snprintf(p,sizeof p,"%s%.600s",m->in?"":"You: ",m->text);
+    char cnt[16]=""; if(t->unread>1) snprintf(cnt,16,"%d new",t->unread); puts_(r+2,3,C-3-(int)strlen(cnt),p,d->n?ACC:t->unread?FG:DIM,0); puts_(r+2,C-2-(int)strlen(cnt),C,cnt,ACC,1);
+    band(r+3,2,C-2,0x2500,KEY,BG); zone(r,r+per,0,C,A_OPEN,scroll_+i); }
+  if(lmsg[0]){ fill(R-1,R,0,C,BAR); puts_(R-1,2,C,lmsg,RED,0); } }
+static int parts(struct draft *d){ static uint8_t p[MAXPARTS][MAXPDU]; int l[MAXPARTS]; static char b[5300]; utf8out(d->t,d->n,b,sizeof b); return d->n?encode("5551234",b,0,p,l):0; }
+static int composer(struct draft *d,const char *why){ // draws at the bottom, returns its first row
+  int w=C-16,nx,e,line[MAXT+2],end[MAXT+2],k=0,cl=0,cx=0; for(int i=0;;){ e=wrap(d->t,d->n,i,w,&nx); line[k]=i; end[k++]=e; if(nx>=d->n&&!(nx==d->n&&d->n&&d->t[d->n-1]=='\n'&&e<d->n)) break; i=nx; if(i>=d->n){ line[k]=end[k]=d->n; k++; break; } }
+  for(int i=0;i<k;i++) if(line[i]<=d->cur) cl=i;
+  for(int i=line[cl];i<d->cur&&i<end[cl];i++) cx+=width(d->t[i]);
+  if(cx>w) cx=w;
+  int max=(R-14)/2; if(max>6) max=6; if(max<1) max=1; int h=k<max?k:max,first=cl>=h?cl-h+1:0,top=R-h-3; fill(top,R,0,C,BAR);
+  char s[160]; int np=parts(d); if(spid&&sdr==d) snprintf(s,160,"Sending to %s...",sto); else if(d->note[0]) snprintf(s,160,"%s",d->note); else if(why) snprintf(s,160,"%s",why); else if(np<0) snprintf(s,160,"Too long to send"); else if(np>1) snprintf(s,160,"%d of %d characters, %d parts",d->n,MAXT,np); else s[0]=0;
+  puts_(top,2,C,s,(d->note[0]&&d->bad)||np<0?RED:DIM,0);
+  box(top+1,R,1,C-12,KEY,BAR); for(int i=0;i<h&&first+i<k;i++){ int x=2; for(int j=line[first+i];j<end[first+i];j++) x+=putc_(top+2+i,x,C-12,d->t[j],FG,0); }
+  if(!d->n) puts_(top+2,2,C-12,why?"":"Text message",DIM,0);
+  zone(top,R,0,C-12,A_TEXT,0); int can=!spid&&!why&&np>0; int rr=top+1; button(rr,C-11,C-1,"Send",can?ACC:KEY,can?WHITE:DIM,BAR,A_SEND); if(h>1) zone(rr+3,R,C-11,C-1,A_SEND,0);
+  if(!focus_to&&!why&&!(spid&&sdr==d)){ curr=top+2+cl-first; curc=2+cx; } return top; }
+static const char *cantsend(const char *who){ return dialable(who)?0:"This sender has no number to reply to"; }
+static void drawthread(void){ struct thread *t=thread(cur_key); const char *who=t?t->who:cur_key; header("Back",A_BACK,who,0,0); int bot=composer(draft(cur_key),cantsend(who)),top=4;
+  // rows of the conversation, counted from the bottom up, so only what is near the screen is laid out
+  int y=bot+scroll_,total=0; long nextt=0; 
+  for(int i=NM-1;i>=0;i--){ char k[48]; mkkey(M[i].who,k); if(strcmp(k,cur_key)) continue; struct item *m=&M[i]; size_t z=strlen(m->text)+1; uint32_t *u=malloc(z*sizeof *u); if(!u) return; int n=dec(m->text,u,z),w=C-14,nl=0,wide=1,nx;
+    for(int j=0;;j=nx){ int e=wrap(u,n,j,w,&nx),x=0; for(int q=j;q<e;q++) x+=width(u[q]); if(x>wide) wide=x; nl++; if(nx>=n) break; }
+    int tm=!nextt||nextt-m->t>300||m->t-nextt>300; nextt=m->t; int h=nl+2+tm; y-=h; total+=h;
+    if(y<bot&&y+h>top){ int c0=m->in?1:C-wide-3,c1=c0+wide+2,col=m->in?KEY:ACC; // clip by drawing row by row
+      if(y>=top&&y<bot) band(y,c0,c1,0x2584,col,BG);
+      int r=y+1; for(int j=0,q=0;q<nl;q++,r++,j=nx){ int e=wrap(u,n,j,w,&nx); if(r>=top&&r<bot){ fill(r,r+1,c0,c1,col); int x=c0+1; for(int g=j;g<e;g++) x+=putc_(r,x,c1,u[g],m->in?FG:WHITE,0); } }
+      if(r>=top&&r<bot) band(r,c0,c1,0x2580,col,BG); r++;
+      if(tm&&r>=top&&r<bot){ char s[40]; when(m->t,s,1); puts_(r,m->in?2:C-2-(int)strlen(s),C,s,DIM,0); } }
+    free(u); }
+  maxscroll=total>bot-top?total-(bot-top):0; }
+static void drawnew(void){ header("Back",A_BACK,"New text",0,0); puts_(6,2,C,"To",DIM,1); box(5,8,6,C-1,KEY,BG); int x=7; for(int i=0;i<todr.n;i++) x+=putc_(6,x,C-1,todr.t[i],FG,0); if(!todr.n) puts_(6,7,C-1,"Phone number",DIM,0);
+  zone(4,9,0,C,A_TO,0); composer(draft(""),0); if(focus_to){ curr=6; curc=7+todr.cur; } maxscroll=0; }
+static void draw(void){ for(int again=0;again<2;again++){ NZ=0; curr=-1; fill(0,R,0,C,BG); int s=scroll_; if(view==LIST) drawlist(); else if(view==THREAD) drawthread(); else drawnew(); if(scroll_>maxscroll) scroll_=maxscroll; if(s==scroll_) break; }
+  static char *o; static size_t cap; size_t need=(size_t)R*C*60+4096; if(need>cap){ o=realloc(o,cap=need); if(!o) exit(1); } size_t k=sprintf(o,"\033[?2026h\033[?25l"); int fg=-1,bg=-1,bd=-1;
+  for(int r=0;r<R;r++){ k+=sprintf(o+k,"\033[%d;1H",r+1); for(int c=0;c<C;c++){ struct cell *p=&G[r][c]; if(!p->w) continue;
+    if(p->bold!=bd) k+=sprintf(o+k,"\033[%dm",(bd=p->bold)?1:22); if(p->fg!=fg){ fg=p->fg; k+=sprintf(o+k,"\033[38;2;%d;%d;%dm",fg>>16,fg>>8&255,fg&255); } if(p->bg!=bg){ bg=p->bg; k+=sprintf(o+k,"\033[48;2;%d;%d;%dm",bg>>16,bg>>8&255,bg&255); }
+    struct buf b={o+k,0,16}; for(int i=0;i<3&&p->c[i];i++) put(&b,p->c[i]); k+=b.n; if((p->w==2||p->c[1])&&c+p->w<C) k+=sprintf(o+k,"\033[%d;%dH",r+1,c+p->w+1); } }
+  if(curr>=0) k+=sprintf(o+k,"\033[%d;%dH\033[?25h",curr+1,curc+1); k+=sprintf(o+k,"\033[?2026l");
+  for(size_t i=0;i<k;){ ssize_t w=write(1,o+i,k-i); if(w<=0){ if(errno==EINTR) continue; stop_=1; break; } i+=w; } }
+
+// ---- sending ----
+static void note_(struct draft *d,int bad,const char *s){ snprintf(d->note,sizeof d->note,"%s",s); d->bad=bad; }
+static void send_now(void){ if(spid||view==LIST) return; char num[48]; struct draft *d=draft(view==NEW?"":cur_key);
+  if(view==NEW){ utf8out(todr.t,todr.n,num,sizeof num); if(!dialable(num)){ note_(d,1,"Enter a phone number first"); focus_to=1; return; } }
+  else { struct thread *t=thread(cur_key); snprintf(num,48,"%s",t?t->who:cur_key); if(cantsend(num)) return; }
+  if(parts(d)<=0) return;
+  static char b[5300]; int n=utf8out(d->t,d->n,b,sizeof b); int in=memfd_create("text",MFD_CLOEXEC),out=memfd_create("result",MFD_CLOEXEC);
+  if(in<0||out<0||write(in,b,n)!=n||lseek(in,0,SEEK_SET)){ if(in>=0) close(in); if(out>=0) close(out); note_(d,1,"Not sent: out of memory"); return; }
+  // its own session and output file: closing this screen cannot interrupt a message half way
+  pid_t p=fork(); if(!p){ setsid(); signal(SIGHUP,SIG_IGN); dup2(in,0); dup2(out,1); dup2(out,2); execl(SMSCMD,"sms","send",num,(char*)0); _exit(127); }
+  close(in); if(p<0){ close(out); note_(d,1,"Not sent: could not start"); return; } spid=p; sfd=out; sdr=d; strcpy(sto,num); d->note[0]=0; }
+static int reap(void){ if(!spid) return 0; int st; pid_t p=waitpid(spid,&st,WNOHANG); if(p==0) return 0; char b[160]; int n=pread(sfd,b,159,0); if(n<0) n=0; b[n]=0; close(sfd); sfd=-1; spid=0; struct draft *d=sdr; sdr=0;
+  int warn=strstr(b,"warning")!=0; for(char *c=b;*c;c++) if((uint8_t)*c<32||(uint8_t)*c>126) *c=' '; for(n=strlen(b);n&&b[n-1]==' ';) b[--n]=0;
+  if(p>0&&WIFEXITED(st)&&!WEXITSTATUS(st)){ d->n=d->cur=0; d->note[0]=0; load();
+    char sk[48]; mkkey(sto,sk); if(!*d->key){ todr.n=todr.cur=0; if(view==NEW){ strcpy(cur_key,sk); view=THREAD; focus_to=0; scroll_=0; } }
+    if(warn){ note_(draft(sk),1,b); } else if(view==THREAD&&!strcmp(d->key,cur_key)) scroll_=0; }
+  else { note_(d,1,*b?b:"Not sent: the send command stopped. It may or may not have gone out."); snprintf(lmsg,160,"A text to %s was not confirmed sent",sto); }
+  return 1; }
+
+// ---- input ----
+static void ins(struct draft *d,uint32_t c,int max){ if(d->n>=max) return; memmove(d->t+d->cur+1,d->t+d->cur,(d->n-d->cur)*4); d->t[d->cur++]=c; d->n++; d->note[0]=0; }
+static void del(struct draft *d){ if(!d->cur) return; memmove(d->t+d->cur-1,d->t+d->cur,(d->n-d->cur)*4); d->cur--; d->n--; d->note[0]=0; }
+static struct draft *target(void){ if(view==LIST) return 0; if(view==NEW&&focus_to) return spid&&sdr==draft("")?0:&todr; struct draft *d=draft(view==NEW?"":cur_key); if(spid&&sdr==d) return 0; if(view==THREAD){ struct thread *t=thread(cur_key); if(cantsend(t?t->who:cur_key)) return 0; } return d; }
+static void go(int v){ view=v; scroll_=0; focus_to=v==NEW; lmsg[0]=0; }
+static void back(void){ if(view!=LIST){ go(LIST); return; } if(spid) snprintf(lmsg,160,"Still sending, one moment"); else stop_=1; }
+static void act(int a,int arg){ switch(a){ case A_CLOSE: case A_BACK: back(); break; case A_NEW: go(NEW); break;
+  case A_OPEN: if(arg<NH){ snprintf(cur_key,48,"%s",H[arg].key); go(THREAD); markread(cur_key); } break;
+  case A_SEND: send_now(); break; case A_TO: focus_to=1; break; case A_TEXT: focus_to=0; break; } }
+static void mouse(int b,int x,int y,int press){ static long last; static int lv=-1; if(b==64||b==65){ if(view==LIST) scroll_+=b==65?1:-1; else scroll_+=b==64?2:-2; if(scroll_>maxscroll) scroll_=maxscroll; if(scroll_<0) scroll_=0; return; }
+  if(b||!press) return;
+  if(lv!=view&&ms()-last<350) return; // the second half of a double tap must not hit the next screen
+  for(int i=NZ-1;i>=0;i--) if(y>=Z[i].r0&&y<Z[i].r1&&x>=Z[i].c0&&x<Z[i].c1){ int v=view; act(Z[i].act,Z[i].arg); if(view!=v) lv=v; else lv=view; last=ms(); return; } }
+static void key(uint32_t c){ struct draft *d=target(); if(c==19){ send_now(); return; } if(c==3){ back(); return; } if(!d) return;
+  if(c==127||c==8){ del(d); return; } if(c==9){ if(view==NEW) focus_to=!focus_to; return; }
+  if(c=='\r'||c=='\n'){ if(d==&todr) focus_to=0; else ins(d,'\n',MAXT); return; }
+  if(c<32||(c>=0x7F&&c<0xA0)) return;
+  if(d==&todr){ if((c>='0'&&c<='9')||(c=='+'&&!d->cur&&!(d->n&&d->t[0]=='+'))){ ins(d,c,d->n&&d->t[0]=='+'?21:20); draft("")->note[0]=0; } } else ins(d,c,MAXT); }
+static void csi(const char *s,int n){ char f=s[n-1]; int a,b,c; struct draft *d=target();
+  if(s[0]=='<'){ if(sscanf(s,"<%d;%d;%d",&a,&b,&c)==3) mouse(a,b-1,c-1,f=='M'); return; }
+  if(f=='A') mouse(64,0,0,1); else if(f=='B') mouse(65,0,0,1); else if(f=='~'&&(*s=='5'||*s=='6')) for(int i=0;i<6;i++) mouse(*s=='5'?64:65,0,0,1);
+  else if(d){ if(f=='C'&&d->cur<d->n) d->cur++; else if(f=='D'&&d->cur) d->cur--; else if(f=='H'||(f=='~'&&*s=='1')) d->cur=0; else if(f=='F'||(f=='~'&&*s=='4')) d->cur=d->n; else if(f=='~'&&*s=='3'&&d->cur<d->n){ d->cur++; del(d); } } }
+static uint8_t ib[8192]; static int in_;
+static void input(int flush){ int i=0; while(i<in_&&!stop_){ uint8_t c=ib[i];
+  if(c==27){ if(i+1>=in_){ if(!flush) break; back(); i++; continue; }
+    if(ib[i+1]=='['||ib[i+1]=='O'){ int j=i+2; while(j<in_&&!(ib[j]>=0x40&&ib[j]<0x7F)) j++; if(j>=in_){ if(!flush&&j-i<40) break; i=j; continue; } int n=j-i-1; char s[64]; if(n<64){ memcpy(s,ib+i+2,n); s[n]=0; csi(s,n); } i=j+1; continue; }
+    i+=2; continue; }
+  int k=c<0x80?0:(c&0xE0)==0xC0?1:(c&0xF0)==0xE0?2:(c&0xF8)==0xF0?3:-1; if(k<0){ i++; continue; } if(i+k>=in_){ if(!flush) break; i=in_; break; }
+  uint32_t u=k?c&(0x3F>>k):c; int ok=1; for(int q=1;q<=k;q++){ if((ib[i+q]&0xC0)!=0x80) ok=0; u=u<<6|(ib[i+q]&63); } if(!ok){ i++; continue; } i+=k+1;
+  if(u>0x10FFFF||(u>=0xD800&&u<0xE000)) continue; char t[8]; struct buf b={t,0,8}; if(u>127){ put(&b,u); if(t[0]=='?') continue; } key(u); }
+  memmove(ib,ib+i,in_-i); in_-=i; }
+static struct termios old; static void onstop(int x){ (void)x; stop_=1; } static void onsize(int x){ (void)x; resized=1; }
+static void restore(void){ const char *s="\033[?1006l\033[?1000l\033[0m\033[?25h\033[?1049l"; if(write(1,s,strlen(s))<0){} tcsetattr(0,TCSANOW,&old); }
+int main(void){ umask(077); setlocale(LC_ALL,"C.UTF-8"); if(!isatty(0)||tcgetattr(0,&old)){ fputs("altos-texts needs a terminal\n",stderr); return 2; }
+  int lk=open(TAPFILE,O_RDWR|O_CREAT|O_CLOEXEC,0600); if(lk<0||flock(lk,LOCK_EX|LOCK_NB)){ fputs("Texts is already open in another window\n",stderr); return 1; }
+  struct termios t=old; cfmakeraw(&t); tcsetattr(0,TCSANOW,&t); atexit(restore); struct sigaction sa; memset(&sa,0,sizeof sa); sa.sa_handler=onstop; sigaction(SIGTERM,&sa,0); sigaction(SIGHUP,&sa,0); sa.sa_handler=onsize; sigaction(SIGWINCH,&sa,0); signal(SIGPIPE,SIG_IGN);
+  const char *s="\033[?1049h\033[?1000h\033[?1006h"; if(write(1,s,strlen(s))<0) return 1; load(); int dirty=1;
+  while(!stop_){ if(resized){ resized=0; struct winsize w; if(!ioctl(1,TIOCGWINSZ,&w)&&w.ws_row&&w.ws_col){ R=w.ws_row>MAXR?MAXR:w.ws_row; C=w.ws_col>MAXC?MAXC:w.ws_col; } dirty=1; }
+    if(R<20||C<40){ if(dirty&&write(1,"\033[H\033[2JToo small",16)<0) break; } else if(dirty) draw();
+    dirty=0; struct pollfd p={0,POLLIN,0}; int k=poll(&p,1,in_?40:spid?200:1000);
+    if(k<0&&errno!=EINTR) break;
+    if(k>0&&(p.revents&POLLIN)){ int n=read(0,ib+in_,sizeof ib-in_); if(n<=0&&!(n<0&&errno==EINTR)) break; if(n>0) in_+=n; input(0); if(in_==(int)sizeof ib) in_=0; if(view==THREAD) markread(cur_key); dirty=1; }
+    else if(k>0) break;
+    else if(!k&&in_){ input(1); dirty=1; }
+    if(load()) dirty=1;
+    if(reap()) dirty=1; }
+  return 0; }

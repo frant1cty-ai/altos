@@ -1,0 +1,16 @@
+#!/bin/sh
+# AltOS boot: mount userdata and hand over; if anything is wrong, stay here as a rescue system with SSH over USB.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mount -t proc proc /proc; mount -t sysfs sysfs /sys; mount -t tmpfs -o mode=755 tmpfs /dev; mknod /dev/null c 1 3; mdev -s; mkdir -p /dev/pts /run /tmp /config /newroot
+mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /run; ln -sf /proc/self/fd /dev/fd; chmod 666 /dev/null /dev/zero /dev/full /dev/random /dev/urandom /dev/ptmx /dev/tty
+echo "altos: boot" > /dev/kmsg; exec >/run/boot.log 2>&1; set -x
+i=0; while [ $i -lt 20 ] && [ ! -e /sys/class/block/mmcblk0p69 ]; do sleep 0.5; i=$((i+1)); done; mdev -s; chmod 666 /dev/null /dev/zero /dev/full /dev/random /dev/urandom /dev/ptmx /dev/tty
+. /usr/sbin/altos-disk
+if altos_disk_ok && { e2fsck -p /dev/mmcblk0p69; [ $? -lt 2 ]; } && mount -t ext4 -o noatime /dev/mmcblk0p69 /newroot && [ -x /newroot/usr/sbin/altos-rc ]; then
+  echo "altos: handing over to userdata" > /dev/kmsg; cp /run/boot.log /newroot/var/log/altos-boot.log
+  for m in dev sys proc run; do mkdir -p /newroot/$m; mount --move /$m /newroot/$m; done
+  exec switch_root /newroot /sbin/init
+fi
+echo "altos: RESCUE" > /dev/kmsg; umount /newroot; hostname altos-rescue; . /usr/sbin/altos-usb
+(altos-screen >/run/fb.log 2>&1 </dev/null &)
+while :; do sleep 3600 & wait; done

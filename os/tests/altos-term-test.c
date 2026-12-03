@@ -1,0 +1,302 @@
+#ifndef FUZZ
+#define FUZZ 200000
+#endif
+#define PT(i) do{T[0].x=60+(i)%3*330+150;T[0].y=800+(i)/3*240+100;tdown(&T[0]);tup(&T[0]);}while(0)
+#define VIDEO_CMD "./t"
+static int pwr;
+#define POWEROFF() (pwr++)
+static int opened;
+#define OPEN_TEXTS() (opened++)
+static int napp; static char lastapp[256];
+#define OPEN_APP(c) (napp++, snprintf(lastapp, sizeof lastapp, "%s", c))
+#define main altos_main
+#include "altos-term.c"
+#undef main
+#include <png.h>
+static void shot(const char *n){FILE*f=fopen(n,"wb");png_structp p=png_create_write_struct(PNG_LIBPNG_VER_STRING,0,0,0);png_infop i=png_create_info_struct(p);png_init_io(p,f);png_set_IHDR(p,i,W,H,8,6,0,0,0);png_write_info(p,i);for(int y=0;y<H;y++)png_write_row(p,fb+y*ST);png_write_end(p,i);fclose(f);}
+static int pp[2],tfail; static void expect(const char*n,const char*w){char b[200];int k=read(pp[0],b,199);if(k<0)k=0;b[k]=0;int ok=!strcmp(b,w);printf("%s %s",ok?"ok  ":"FAIL",n);if(!ok){tfail++;printf(" got:");for(int i=0;i<k;i++)printf(" %02x",b[i]);}puts("");}
+static int find(int c,int*x,int*y){for(int r=first();r<nrow();r++){int tot,n=rowlen(r,&tot),a=0;for(int i=0;i<n;i++){int w=K(r,i)->w;if(K(r,i)->c==c){*x=W*(2*a+w)/(2*tot);*y=rowy(r)+rh(r)/2;return 1;}a+=w;}}printf("FAIL nokey %d\n",c);tfail++;return 0;}
+static void item(int i){int x,y,w,h;box(page,i,&x,&y,&w,&h);T[0].x=x+w/2;T[0].y=y+h/2;tdown(&T[0]);tup(&T[0]);}
+static void bar(void){T[0].x=100;T[0].y=20;tdown(&T[0]);tup(&T[0]);}
+static void dn(int s,int c){find(c,&T[s].x,&T[s].y);tdown(&T[s]);}
+static void tap(int c){dn(0,c);tup(&T[0]);}
+#define CK0(n,c) do{int o_=!!(c);printf("%s %s\n",o_?"ok  ":"FAIL",n);if(!o_)tfail++;}while(0)
+static uint8_t *snap(void){uint8_t*p=malloc((size_t)ST*H);memcpy(p,fb,(size_t)ST*H);return p;}
+int main(int ac_,char**av_){if(ac_&&!strcmp(av_[0],"altos-video")){FILE*f=0;char b[4096]="";for(int i=0;i<1024;i++)if(fcntl(i,F_GETFD)>=0){char t[16];snprintf(t,16,"%d ",i);strcat(b,t);}f=fopen("./fds2.new","w");fputs(b,f);fclose(f);rename("./fds2.new","./fds2");sleep(30);return 0;}setvbuf(stdout,0,_IOLBF,0);W=1080;H=2160;ST=4352;v.red.offset=0;v.green.offset=8;v.blue.offset=16;v.transp.offset=24;v.transp.length=8;fb=calloc(ST,H);
+FT_Init_FreeType(&ftl);const char*fp[]={"/usr/share/fonts/dejavu/DejaVuSansMono.ttf","/usr/share/fonts/dejavu/DejaVuSans.ttf"};for(int i=0;i<2;i++){FT_New_Face(ftl,fp[i],0,&face[nface]);FT_Set_Pixel_Sizes(face[nface++],0,29);}
+int asc=face[0]->size->metrics.ascender>>6,desc=-(face[0]->size->metrics.descender>>6);base=(CH-asc-desc)/2+asc;pipe2(pp,O_NONBLOCK);pty_fd=pp[1];
+page=PG_APP;kbmode=1;extras=1;KBY=H-kbh();COLS=W/CW;ROWS=(KBY-TOPY)/CH;vt=vterm_new(ROWS,COLS);vterm_set_utf8(vt,1);vs=vterm_obtain_screen(vt);vterm_screen_set_callbacks(vs,&cbs,0);vterm_screen_enable_altscreen(vs,1);vterm_screen_set_damage_merge(vs,VTERM_DAMAGE_SCROLL);vterm_output_set_callback(vt,out,0);vterm_screen_reset(vs,1);drawkb();
+vterm_input_write(vt,"hello from altos\r\n$ ",20);vterm_screen_flush_damage(vs);shot("abc.png");printf("%dx%d\n",COLS,ROWS);
+{int bad=0;for(int m=0;m<2;m++)for(int e=0;e<2;e++)for(int l=0;l<3;l++){kbmode=m;extras=e;sym=l;if(m&&l==2)continue;KBY=H-kbh();for(int y=KBY;y<H;y++)for(int x=0;x<W;x+=3){int a,b,c;struct key*k=hit(x,y,&a,&b,&c);if(!k||k->c==K_PAD||a<0||a+c>W||(x<a&&a>W/10)||(x>=a+c&&a+c<W-W/10)||!k->w){if(!bad++)printf("   first bad: mode %d extras %d layer %d x %d y %d key %d a %d w %d\n",m,e,l,x,y,k?k->c:-1,a,c);}}}
+CK0("every pixel of every keyboard is exactly one key",!bad);kbmode=1;extras=1;sym=0;KBY=H-kbh();}
+tap('h');tap('i');expect("typing","hi");
+uint8_t*s0=snap();tap('q');tap('5');tap('a');tap('m');expect("4 keys","q5am");uint8_t*s1=snap();printf("%s popup restored\n",memcmp(s0,s1,(size_t)ST*H)?(tfail++,"FAIL"):"ok  ");
+dn(0,'a');expect("pending",""); dn(1,'s');expect("rollover","a");tup(&T[0]);tup(&T[1]);expect("second","s");
+dn(0,'a');find('d',&T[0].x,&T[0].y);tmove(&T[0]);shot("popup.png");tup(&T[0]);expect("slide correct","d");
+dn(0,'p');T[0].t-=400;ttick();tup(&T[0]);expect("0.4 s hold is still a letter","p");dn(0,'p');T[0].t-=600;ttick();expect("long press",")");tup(&T[0]);expect("no dup","");
+tap(K_SHIFT);tap('a');tap('a');expect("shift","Aa");tap(K_SHIFT);tap(K_SHIFT);tap('a');tap('b');tap('1');shot("caps.png");expect("caps","AB1");tap(K_SHIFT);tap('a');expect("caps off","a");
+tap(K_CTRL);tap('c');tap('c');expect("ctrl","\x03""c");tap(K_ALT);tap('b');expect("alt","\033b");
+dn(0,K_CTRL);dn(1,'d');tup(&T[1]);tup(&T[0]);expect("ctrl held","\x04");
+tap(K_STAB);expect("stab","\033[Z");tap(K_ENT);expect("enter","\r");tap(' ');expect("space"," ");tap(K_BS);expect("bs","\x7f");
+tap(K_UP);expect("up","\033[A");dn(0,K_BS);T[0].t-=500;ttick();tup(&T[0]);expect("repeat","\x7f\x7f");
+dn(0,' ');T[0].x+=85;tmove(&T[0]);T[0].x-=45;tmove(&T[0]);tup(&T[0]);expect("space slide","\033[C\033[C\033[D");
+dn(0,' ');dn(1,'a');T[0].x+=90;tmove(&T[0]);tup(&T[1]);tup(&T[0]);expect("space rollover"," a");
+tap(K_SYM);shot("sym.png");tap(' ');tap(K_ENT);tap('{');expect("sym"," \r{");tap(K_PGUP);expect("pgup","\033[5~");tap(K_SYM);
+tap(K_HIDE);printf("hidden rows %d\n",ROWS);shot("hidden.png");T[0].x=500;T[0].y=1900;tdown(&T[0]);T[0].y-=200;tmove(&T[0]);tup(&T[0]);printf("%s drag keeps hidden\n",hidden?"ok  ":(tfail++,"FAIL"));tdown(&T[0]);tup(&T[0]);printf("%s tap shows, rows %d\n",!hidden?"ok  ":(tfail++,"FAIL"),ROWS);tap('z');expect("after hide","z");shot("back.png");
+
+#define CK(n,c) do{int o_=!!(c);printf("%s %s\n",o_?"ok  ":"FAIL",n);if(!o_)tfail++;}while(0)
+#define NOINPUT(n) do{char b_[99];CK(n,read(pp[0],b_,99)<=0);}while(0)
+/* phone-style keyboard */
+{int gl=1;const uint32_t need[]={0x21e7,0x21ea,0x232b,0x2190,0x2191,0x2192,0x2193,0x20ac,0xa3,0x2022,0x203a,0x273b,0x2709,0x25b6,0x2699,0x260e};for(unsigned i=0;i<sizeof need/sizeof*need;i++){FT_UInt g;pick(need[i],&g);if(!g||g==FT_Get_Char_Index(face[0],0xFFFD)){printf("   missing glyph %x\n",need[i]);gl=0;}}CK("every symbol on the keys and tiles has a glyph",gl);}
+tap(K_KBD);CK("Phone key switches to the phone keyboard",kbmode==0&&KBY==H-(96+4*150+30)&&ROWS==(KBY-TOPY)/CH);shot("phone.png");
+tap('h');tap('i');expect("phone typing","hi");
+dn(0,'q');T[0].t-=2000;ttick();tup(&T[0]);expect("holding a letter types the letter, never a symbol","q");
+dn(0,'a');dn(1,'s');expect("phone rollover","a");tup(&T[0]);tup(&T[1]);expect("second key","s");
+dn(0,'a');find('d',&T[0].x,&T[0].y);tmove(&T[0]);shot("phonepop.png");tup(&T[0]);expect("slide to correct","d");
+tap(K_SHIFT);tap('a');tap('a');expect("shift once","Aa");tap(K_SHIFT);tap(K_SHIFT);shot("phonecaps.png");tap('a');tap('b');expect("caps lock","AB");tap(K_SHIFT);tap('a');expect("caps off","a");
+tap(K_SYM);CK("123 opens numbers",sym==1);shot("phone123.png");tap('7');tap('-');tap('@');expect("numbers","7-@");tap(' ');expect("space"," ");CK("space goes back to letters",sym==0);
+tap(K_SYM);tap(K_SYM2);CK("#+= opens symbols",sym==2);shot("phonesym.png");tap('{');tap(0x20ac);expect("symbols","{\xe2\x82\xac");tap(K_SYM2);CK("123 from symbols",sym==1);tap(K_SYM);CK("ABC back to letters",sym==0);
+tap(K_ESC);expect("extra row: Esc","\033");tap(K_STAB);expect("extra row: Shift-Tab","\033[Z");tap(K_CTRL);tap('c');expect("extra row: Ctrl","\x03");tap(K_UP);expect("extra row: up","\033[A");
+tap(K_ENT);expect("return","\r");dn(0,K_BS);T[0].t-=500;ttick();tup(&T[0]);expect("backspace repeats","\x7f\x7f");
+dn(0,' ');T[0].x+=85;tmove(&T[0]);tup(&T[0]);expect("space slide moves the cursor","\033[C\033[C");
+/* every popup is fully cleaned up, in every layer, with and without the extra row (then the top row's popups cover terminal text) */
+for(int e=1;e>=0;e--){extras=e;relayout(0);for(int r=0;r<ROWS;r++){char l[120];snprintf(l,120,"\033[%d;1Hline %02d %s",r+1,r,"the quick brown fox jumps over the lazy dog 0123456789");vterm_input_write(vt,l,strlen(l));}vterm_screen_flush_damage(vs);
+ int bad=0;for(int l=0;l<3;l++){sym=l;drawkb();uint8_t*a=snap();for(int r=first();r<nrow();r++){int tot,n=rowlen(r,&tot);for(int i=0;i<n;i++){struct key*k=K(r,i);if(!ischar(k)||k->c==' ')continue;tap(k->c);uint8_t*b=snap();if(memcmp(a,b,(size_t)ST*H)){if(!bad++){size_t o=0;while(a[o]==b[o])o++;printf("   first mark: layer %d key %x at x %zu y %zu\n",l,k->c,o%ST/4,o/ST);shot("mark.png");}}free(b);}}free(a);}
+ char sb[4096];while(read(pp[0],sb,4096)>0);sym=0;drawkb();CK(e?"popups leave no marks (extra row on)":"popups leave no marks over the terminal (extra row off)",!bad);}
+CK("extra row off gives the terminal more rows",ROWS==(H-(4*150+30)-TOPY)/CH);extras=1;relayout(0);
+tap(K_KBD);CK("Term key switches back to the terminal keyboard",kbmode==1&&KBY==H-780);{char b[40];rdstr(UI_FILE,b,40);CK("keyboard choice is saved",!strcmp(b,"200 2 1 1 6"));}
+unlink(PIN_FILE);unlink(FAIL_FILE);unlink(UI_FILE);vterm_screen_flush_damage(vs);leave();
+/* home and settings */
+bar();CK("Home in the bar goes home",page==PG_HOME);shot("home.png");NOINPUT("home sends nothing");
+{uint8_t*a=snap();vterm_input_write(vt,"\033[2J\033[HSECRET-OUTPUT\r\nmore",28);vterm_screen_flush_damage(vs);uint8_t*b=snap();CK("terminal output never draws over home",!memcmp(a+(size_t)ST*TOPY,b+(size_t)ST*TOPY,(size_t)ST*(H-TOPY)));free(a);free(b);}
+{int ok=1;for(int i=0;i<A_N;i++){int x,y,w,h;box(PG_HOME,i,&x,&y,&w,&h);if(itemat(x+w/2,y+h/2)!=i||itemat(x+1,y+1)!=i||itemat(x+w-1,y+h-1)!=i)ok=0;}CK("every home tile is where it is drawn",ok);}
+napp=0;item(A_TERM);CK("Terminal opens a shell window",page==PG_APP&&napp==1&&strstr(lastapp,"new-window -S -n shell"));bar();
+item(A_CLAUDE);CK("Claude selects window 0",page==PG_APP&&strstr(lastapp,"main:0"));bar();
+item(A_WIFI);CK("Wi-Fi runs wifi-connect in a window",page==PG_APP&&strstr(lastapp,"wifi-connect"));bar();
+{int x,y,w,h;box(PG_HOME,A_TERM,&x,&y,&w,&h);napp=0;T[0].x=x+20;T[0].y=y+20;tdown(&T[0]);T[0].y=y-100;tmove(&T[0]);tup(&T[0]);CK("sliding off a tile opens nothing",!napp&&page==PG_HOME);}
+item(A_SET);CK("Settings opens",page==PG_SET);shot("settings.png");
+{int ok=1;for(int i=0;i<S_N;i++){int x,y,w,h;box(PG_SET,i,&x,&y,&w,&h);if(itemat(x+w/2,y+h/2)!=i)ok=0;}CK("every settings row is where it is drawn",ok);}
+{int x,y,w,h;box(PG_SET,S_BRIGHT,&x,&y,&w,&h);T[0].x=0;T[0].y=y+h/2;tdown(&T[0]);CK("slider floor",bright==10);T[0].x=W;tmove(&T[0]);CK("slider cap",bright==255);T[0].x=SLX+(W-80-SLX)/2;tmove(&T[0]);tup(&T[0]);CK("slider middle",bright>120&&bright<140);int b=bright;bright=1;loadui();CK("brightness saved on release",bright==b);}
+{int q=sleepi;item(S_SLEEP);CK("sleep cycles",sleepi==(q+1)%5);int b=bright,z=sleepi;bright=1;sleepi=0;loadui();CK("settings persist",bright==b&&sleepi==z);}
+item(S_KBD);CK("keyboard setting toggles",kbmode==0&&page==PG_SET);item(S_KBD);CK("and back",kbmode==1);
+item(S_EXTRA);CK("extra row setting toggles",!extras);item(S_EXTRA);CK("and back",extras);
+wrfile(UI_FILE,"9999 77 5 9\n");bright=200;sleepi=2;kbmode=1;extras=1;loadui();CK("bad settings ignored",bright==200&&sleepi==2&&kbmode==1&&extras==1);
+wrfile(UI_FILE,"120 3\n");loadui();CK("old settings file still read",bright==120&&sleepi==3&&kbmode==1);bright=200;sleepi=2;saveui();
+NOINPUT("settings send nothing");
+item(S_NOPIN);CK("remove does nothing without pin",ui==0);
+item(S_PIN);CK("set pin opens",ui==3);leave();CK("back on settings",page==PG_SET);
+#define OFF() item(page==PG_HOME?A_OFF:S_OFF)
+OFF();CK("one tap only arms",!pwr&&offt);shot("off.png");offt=now();OFF();CK("instant double tap ignored",!pwr);offt=now()-300;OFF();CK("300 ms still ignored",!pwr);
+offt=now()-4500;offtick();CK("arming expires",!offt&&!pwr);OFF();CK("rearms",!pwr&&offt);item(S_SLEEP);CK("other item disarms",!offt);sleepi=2;saveui();
+OFF();setpower(0);setpower(1);CK("screen off disarms",!offt&&!pwr);OFF();offt=now()-4500;OFF();CK("late tap only rearms",!pwr&&offt);
+offt=0;{int x,y,w,h;box(PG_SET,S_OFF,&x,&y,&w,&h);T[0].x=x+w/2;T[0].y=y+h/2;tdown(&T[0]);ttick();T[0].y=300;tmove(&T[0]);tup(&T[0]);CK("sliding off Power off does nothing",!pwr&&!offt);}
+OFF();offt-=1000;OFF();CK("second tap powers off once",pwr==1&&ui==6);OFF();setpower(0);PT(0);bar();CK("nothing works while shutting down",pwr==1&&ui==6&&on&&page==PG_SET);NOINPUT("power off sends nothing");
+shot("bye.png");ui=0;pwr=0;leave();setpage(PG_HOME);OFF();offt-=1000;OFF();CK("Power off on home also takes two taps",pwr==1&&ui==6);ui=0;pwr=0;leave();
+setpage(PG_SET);OFF();item(S_PIN);CK("pin screen disarms",ui==3&&!offt);shot("setpin.png");
+#define OK_ PT(13)
+PT(0);PT(1);PT(2);OK_;CK("short pin refused",ui==3);
+PT(0);PT(1);PT(2);PT(3);OK_;CK("asks again",ui==4);PT(0);PT(1);PT(2);PT(4);OK_;CK("mismatch refused",ui==3&&!haspin());
+PT(0);PT(1);PT(2);PT(3);OK_;PT(0);PT(1);PT(2);PT(3);OK_;CK("pin set",ui==0&&haspin());
+{struct stat q;stat(PIN_FILE,&q);char h[200];rdstr(PIN_FILE,h,200);CK("pin file 0600 and hashed",(q.st_mode&0777)==0600&&!strncmp(h,"$6$",3)&&!strstr(h,"1234"));}
+{uint8_t z=0;for(int i=0;i<9;i++)z|=pin[i]|pin1[i];CK("pin wiped from memory",!z);}
+lock();CK("locks",ui==1);shot("lock.png");{uint8_t*a=snap();vterm_input_write(vt,"\033[2J\033[HSECRET-OUTPUT\r\nmore",28);vterm_screen_flush_damage(vs);uint8_t*b=snap();CK("no terminal output on lock screen",!memcmp(a+(size_t)ST*TOPY,b+(size_t)ST*TOPY,(size_t)ST*(H-TOPY)));}
+for(int y=0;y<H;y+=30)for(int x=0;x<W;x+=30){int c=(x-60)/330,r=(y-800)/240;if(x>=60&&y>=800&&c<3&&r<5)continue;T[0].x=x;T[0].y=y;tdown(&T[0]);T[0].y+=50;tmove(&T[0]);tup(&T[0]);}CK("no tap outside the pad unlocks",ui==1);NOINPUT("locked: no input reaches the terminal");
+PT(9);CK("no cancel when locked",ui==1);relayout(0);CK("locked after resize",ui==1);drawkb();
+OK_;CK("empty refused",ui==1);PT(0);PT(0);PT(0);PT(0);OK_;CK("wrong refused",ui==1&&fails==1);PT(0);PT(1);PT(2);PT(3);OK_;CK("right unlocks",ui==0&&fails==0);
+lock();for(int k=0;k<5;k++){for(int i=0;i<4;i++)PT(8);OK_;}CK("5 wrong starts a delay",ui==1&&until>now()+20000);PT(0);PT(1);PT(2);PT(3);OK_;CK("right pin refused during delay",ui==1&&fails==5);
+fails=rdint(FAIL_FILE,0);until=0;penalty();CK("delay survives restart",fails==5&&until>now()+20000);shot("delay.png");
+until=0;PT(0);PT(1);PT(2);PT(3);OK_;CK("unlocks after delay",ui==0&&rdint(FAIL_FILE,9)==0);
+setpower(0);CK("screen off locks",!on&&ui==1);setpower(1);CK("wakes locked",on&&ui==1);PT(0);PT(1);PT(2);PT(3);OK_;
+sleepi=0;last_in=now()-40000;idle();CK("sleep timer turns off and locks",!on&&ui==1);setpower(1);PT(0);PT(1);PT(2);PT(3);OK_;CK("unlock after sleep",ui==0);
+sleepi=4;last_in=now()-9999999;idle();CK("never means never",on);sleepi=2;last_in=now();
+setpage(PG_APP);sym=0;drawkb();dn(0,'a');dn(1,K_SHIFT);lock();find('b',&T[0].x,&T[0].y);{int o=T[0].k!=0;tmove(&T[0]);tup(&T[0]);tup(&T[1]);CK("held key dropped by lock",!o);}{char b[99];int n=read(pp[0],b,99);CK("only the rolled-over key was sent",n==1&&b[0]=='a');}
+PT(0);PT(1);PT(2);PT(3);OK_;CK("unlocked",ui==0);tap('k');expect("typing after unlock","k");
+bar();item(A_SET);item(S_PIN);CK("change asks current",ui==2);PT(9);CK("cancel keeps pin",ui==0&&haspin()&&page==PG_SET);
+item(S_NOPIN);CK("remove asks pin",ui==5);PT(0);PT(0);PT(0);PT(0);OK_;CK("wrong pin keeps lock",haspin()&&ui==5);setpower(0);CK("off while removing locks",ui==1);setpower(1);PT(0);PT(1);PT(2);PT(3);OK_;
+wrfile(PIN_FILE,"garbage\n");lock();PT(0);PT(1);PT(2);PT(3);OK_;CK("damaged pin file stays locked",ui==1);wrfile(PIN_FILE,"");until=0;PT(0);PT(1);PT(2);PT(3);OK_;CK("empty pin file stays locked",ui==1);
+unlink(PIN_FILE);CK("no pin, no lock",!haspin());fails=0;until=0;leave();lock();CK("lock without pin is a no-op",ui==0);
+{for(int i=0;i<3;i++){storepin();}}unlink(PIN_FILE);{char b[4096];while(read(pp[0],b,4096)>0);}
+
+leave();setpage(PG_APP);sym=0;drawkb();sleepi=4;on=1;last_in=now();
+{int ps,pm;uint8_t*sm;struct vmsg x;
+#define BAND ((size_t)ST*VH)
+#define BP (fb+(size_t)TOPY*ST)
+#define HASPIX(c) ({int f_=0;for(int y_=0;y_<VH&&!f_;y_+=7)for(int x_=0;x_<VW-90;x_+=9)if((((uint32_t*)(BP+(size_t)y_*ST))[x_]&0xffffff)==(c)){f_=1;break;}f_;})
+#define FILL(s_,c_) do{uint32_t*q_=(uint32_t*)(sm+VFRAME*(s_));for(size_t k_=0;k_<VFRAME/4;k_++)q_[k_]=(c_);}while(0)
+#define SEND(t_,a_,e_) do{struct vmsg m_={VMAGIC,t_,a_,e_};send(ps,&m_,sizeof m_,MSG_DONTWAIT|MSG_NOSIGNAL);}while(0)
+#define GOT(t_) ({int g_=0;while(recv(ps,&x,sizeof x,MSG_DONTWAIT)==sizeof x)if(x.type==(t_))g_=1;g_;})
+#define OPEN() do{CK("channel opens",!vopen(&ps,&pm));sm=mmap(0,VFRAME*VSLOTS,PROT_READ|PROT_WRITE,MAP_SHARED,pm,0);vsec=-1;vallow();}while(0)
+#define SHUT() do{munmap(sm,VFRAME*VSLOTS);close(ps);close(pm);if(vsock>=0)vend();}while(0)
+const uint32_t RED=0x2211ee,GRN=0x33cc44;
+OPEN();CK("terminal sends the epoch",GOT(V_EPOCH));
+/* volume buttons */
+#define VOLMSG() ({int g_=-1;while(recv(ps,&x,sizeof x,MSG_DONTWAIT)==sizeof x)if(x.type==V_VOLUME)g_=(int)x.a;g_;})
+{vol=6;saveui();int r=VOLMSG();volkey(1);r=VOLMSG();CK("volume up steps once and tells the player",vol==7&&r==7*100/15);volkey(0);volkey(0);r=VOLMSG();CK("volume down",vol==5&&r==5*100/15);
+ for(int i=0;i<30;i++)volkey(1);VOLMSG();volkey(1);CK("capped at 15, nothing sent past it",vol==15&&VOLMSG()==-1);for(int i=0;i<30;i++)volkey(0);r=VOLMSG();CK("down to muted",vol==0&&r==0);volkey(0);CK("no message below muted",VOLMSG()==-1);
+ vol=4;saveui();vol=9;loadui();CK("volume is saved",vol==4);wrfile(UI_FILE,"200 2 1 1 99\n");loadui();CK("bad volume ignored",vol==4);saveui();
+ voltick();volshow=0;status(1);uint8_t*a=snap();volkey(1);uint8_t*b=snap();CK("unlocked: the bar shows in the top line only",memcmp(a,b,(size_t)ST*(TOPY-6))&&!memcmp(a+(size_t)ST*(TOPY-6),b+(size_t)ST*(TOPY-6),(size_t)ST*(H-TOPY+6)));shot("volume.png");
+ volshow=now()-1;voltick();uint8_t*c=snap();CK("the bar goes away",!volshow&&!memcmp(a,c,(size_t)ST*(TOPY-6)));free(a);free(b);free(c);VOLMSG();
+ strcpy(pin,"24681357");pinl=8;storepin();wipe();lock();a=snap();int v0=vol;volkey(1);b=snap();CK("locked: volume still works",vol==v0+1&&VOLMSG()==vol*100/15);CK("locked: nothing is drawn",!memcmp(a,b,(size_t)ST*H)&&!volshow);free(a);free(b);
+ {const char*q_="24681357";for(;*q_;q_++)PT(*q_=='0'?10:*q_-'1');PT(13);}CK("unlocked",ui==0);unlink(PIN_FILE);on=0;v0=vol;volkey(1);CK("screen off: buttons do nothing",vol==v0&&VOLMSG()==-1);on=1;GOT(V_EPOCH);
+ ui=6;volkey(1);CK("powering off: buttons do nothing",vol==v0);ui=0;leave();setpage(PG_APP);GOT(V_EPOCH);vol=6;saveui();}CK("descriptors are close-on-exec",fcntl(vsock,F_GETFD)&&fcntl(ps,F_GETFD)&&fcntl(pm,F_GETFD));
+CK("memory cannot grow or shrink",ftruncate(pm,4096)&&ftruncate(pm,VFRAME*9));
+FILL(0,RED);SEND(V_FRAME,0,vepoch);vread();CK("frame is shown when unlocked",vshow&&HASPIX(RED));CK("slot released",GOT(V_RELEASE));
+{int op=1;for(int y_=0;y_<VH;y_+=50)if((((uint32_t*)(BP+(size_t)y_*ST))[3]>>24)!=255)op=0;CK("alpha forced opaque",op);}shot("video.png");
+{uint8_t*a=snap();vterm_input_write(vt,"\033[HOVERWRITE-TOP\r\n",18);vterm_screen_flush_damage(vs);uint8_t*b=snap();CK("terminal does not draw over the picture",!memcmp(a+(size_t)ST*TOPY,b+(size_t)ST*TOPY,BAND));free(a);free(b);}
+NOINPUT("no input yet");T[0].x=300;T[0].y=300;tdown(&T[0]);tup(&T[0]);CK("tap on picture pauses",GOT(V_TOGGLE));T[0].x=300;tdown(&T[0]);T[0].x=700;tmove(&T[0]);tup(&T[0]);CK("swipe seeks",GOT(V_SEEK));NOINPUT("touches on the picture never reach the terminal");
+strcpy(pin,"24681357");pinl=8;storepin();wipe();
+/* lock while a frame is queued */
+FILL(1,GRN);SEND(V_FRAME,1,vepoch);lock();CK("locked",ui==1);CK("player told to pause",GOT(V_PAUSE));{uint8_t*a=snap();vread();SEND(V_FRAME,1,vepoch);vread();SEND(V_FRAME,1,vepoch-1);vread();uint8_t*b=snap();CK("locked: no frame reaches the screen",!memcmp(a,b,(size_t)ST*H)&&!HASPIX(GRN)&&!HASPIX(RED));free(a);free(b);}
+SEND(V_HIDE,0,vepoch);{uint8_t*a=snap();vread();uint8_t*b=snap();CK("locked: hide draws nothing",!memcmp(a,b,(size_t)ST*H));free(a);free(b);}
+uint32_t e0=vepoch;SEND(V_FRAME,1,e0-1);T[0].y=300;T[0].x=300;tdown(&T[0]);tup(&T[0]);CK("locked: taps do not control the player",!GOT(V_TOGGLE));
+#define UNLOCK() do{const char*q_="24681357";for(;*q_;q_++)PT(*q_=='0'?10:*q_-'1');OK_;}while(0)
+UNLOCK();CK("unlocked",ui==0);CK("new epoch sent on unlock",GOT(V_EPOCH)&&vsock>=0);vread();CK("frame queued before unlock is not shown",!HASPIX(GRN)&&!vshow);SEND(V_FRAME,1,e0-1);vread();CK("old-epoch frame refused after unlock",!HASPIX(GRN)&&!vshow);
+SEND(V_FRAME,1,vepoch);vread();CK("current frame shown after unlock",vshow&&HASPIX(GRN));
+FILL(2,RED);SEND(V_FRAME,2,vepoch);setpower(0);{uint8_t*a=snap();vread();SEND(V_FRAME,2,vepoch);vread();uint8_t*b=snap();CK("screen off: nothing drawn",!memcmp(a,b,(size_t)ST*H));free(a);free(b);}setpower(1);CK("wakes locked without the picture",ui==1&&!HASPIX(GRN)&&!HASPIX(RED));vread();CK("still none after wake",!HASPIX(RED));UNLOCK();
+sleepi=0;SEND(V_FRAME,2,vepoch);vread();CK("plays again",vshow);last_in=now()-40000;idle();CK("sleep timer still locks while playing",ui==1&&!vshow);setpower(1);SEND(V_FRAME,2,vepoch);vread();CK("no frame after sleep lock",!HASPIX(RED));sleepi=4;UNLOCK();
+pinscreen(2);SEND(V_FRAME,2,vepoch);vread();CK("no frame over the PIN change screen",!HASPIX(RED)&&ui==2);leave();
+unlink(PIN_FILE);FILL(2,GRN);setpower(0);CK("off without a PIN does not lock",ui==0&&!on);{uint8_t*a=snap();SEND(V_FRAME,2,vepoch);vread();uint8_t*b=snap();CK("no PIN, screen off: nothing drawn",!memcmp(a,b,(size_t)ST*H)&&!vshow);free(a);free(b);}T[0].x=300;T[0].y=300;setpower(1);CK("no PIN, wake: old picture is gone",!vshow&&!HASPIX(GRN)&&!HASPIX(RED));GOT(V_EPOCH);SEND(V_FRAME,2,vepoch-1);vread();CK("no PIN: frame from before sleep refused",!vshow);
+strcpy(pin,"24681357");pinl=8;storepin();wipe();
+{uint32_t e1=vepoch;FILL(0,GRN);lock();SEND(V_FRAME,0,e1);SEND(V_FRAME,0,e1);UNLOCK();CK("unlocked again",ui==0&&vsock>=0);vread();vread();CK("frame sent while locked with the pre-lock epoch is refused after unlock",!vshow&&!HASPIX(GRN));}
+{uint32_t e1=vepoch;unlink(PIN_FILE);setpower(0);SEND(V_FRAME,0,e1);setpower(1);vread();vread();CK("same across screen off without a PIN",!vshow&&!HASPIX(GRN));strcpy(pin,"24681357");pinl=8;storepin();wipe();}
+/* heat */
+FILL(2,RED);
+SEND(V_FRAME,2,vepoch);vread();CK("showing before heat",vshow);vheat(58);CK("heat pauses the player",GOT(V_PAUSE));FILL(0,GRN);SEND(V_FRAME,0,vepoch);vread();CK("hot: frames refused",!HASPIX(GRN));vheat(50);CK("still refused at 50 C",vhot);vheat(46);CK("allowed again below 47 C",!vhot);
+/* hostile player */
+SEND(V_FRAME,VSLOTS,vepoch);vread();CK("bad slot ends the player",vsock<0&&!vmem);SHUT();CK("terminal restored",!vshow);
+OPEN();FILL(0,RED);SEND(V_FRAME,0xffffffff,vepoch);vread();CK("huge slot ends the player",vsock<0);SHUT();
+OPEN();FILL(0,RED);SEND(99,0,vepoch);vread();CK("unknown type ends the player",vsock<0);SHUT();
+OPEN();{struct vmsg m[2]={{VMAGIC,V_HIDE,0,vepoch},{VMAGIC,V_HIDE,0,vepoch}};send(ps,m,24,MSG_NOSIGNAL);}vread();CK("valid header, too long, ends the player",vsock<0);SHUT();
+OPEN();{struct vmsg m={VMAGIC,V_HIDE,0,vepoch};send(ps,&m,12,MSG_NOSIGNAL);}vread();CK("valid header, too short, ends the player",vsock<0);SHUT();
+OPEN();{struct vmsg m={VMAGIC,V_FRAME,0,vepoch};send(ps,&m,0,MSG_NOSIGNAL);}vread();CK("empty message ends the player",vsock<0);SHUT();
+OPEN();send(ps,"short",5,MSG_NOSIGNAL);vread();CK("short message ends the player",vsock<0);SHUT();
+OPEN();{char big[4096];memset(big,0x41,sizeof big);send(ps,big,sizeof big,MSG_NOSIGNAL);}vread();CK("long message ends the player",vsock<0);SHUT();
+OPEN();{struct vmsg m={VMAGIC+1,V_FRAME,0,vepoch};send(ps,&m,sizeof m,MSG_NOSIGNAL);}vread();CK("bad magic ends the player",vsock<0);SHUT();
+OPEN();{int loops=0;while(vsock>=0&&loops++<200){for(int k=0;k<20;k++)SEND(V_HIDE,0,vepoch);vsec=now()/1000;vread();}CK("flooding ends the player",vsock<0);}SHUT();
+OPEN();{int n=0;for(int k=0;k<30;k++){SEND(V_FRAME,0,vepoch);}struct vmsg z;vread();while(recv(vsock,&z,sizeof z,MSG_DONTWAIT)>0)n++;CK("bounded work per call",n>=20);}SHUT();
+OPEN();FILL(0,RED);SEND(V_FRAME,0,vepoch);vread();CK("showing",vshow);close(ps);vread();CK("dead player hides the picture",vsock<0&&!vshow&&!HASPIX(RED));munmap(sm,VFRAME*VSLOTS);close(pm);
+OPEN();{uint8_t*a=snap();SEND(V_FRAME,0,vepoch);vread();SEND(V_HIDE,0,vepoch);vread();uint8_t*b=snap();CK("terminal contents come back exactly",!memcmp(a,b,(size_t)ST*H));free(a);free(b);}SHUT();
+OPEN();SEND(V_FRAME,0,vepoch);vread();ui=0;pwr=0;bar();item(A_SET);OFF();offt-=1000;OFF();CK("power off ends the player",pwr==1&&ui==6&&vsock<0);munmap(sm,VFRAME*VSLOTS);close(ps);close(pm);ui=0;pwr=0;leave();setpage(PG_APP);
+/* close box, hide keyboard, menu while playing */
+OPEN();FILL(0,RED);SEND(V_FRAME,0,vepoch);vread();T[0].x=W-20;T[0].y=TOPY+20;tdown(&T[0]);tup(&T[0]);CK("X stops the video",GOT(V_STOP)&&!vshow);SEND(V_FRAME,0,vepoch);vread();tap('h');{char b[9];int n=read(pp[0],b,9);CK("typing still reaches the terminal",n==1&&b[0]=='h');}NOINPUT("and only that");SHUT();
+/* the launched program gets exactly descriptors 0 to 4 */
+{unlink("./fds2");vstart();CK("player started",vsock>=0&&vpid>0);for(int k=0;k<100;k++){struct stat q;usleep(50000);if(!stat("./fds2",&q)&&q.st_size>0)break;}usleep(300000);char b[99]="";rdstr("./fds2",b,99);printf("   open descriptors: [%s]\n",b);CK("player gets only descriptors 0-4",!strcmp(b,"0 1 2 3 4 "));pid_t w=vpid;vend();CK("player is gone after stop",kill(w,0)&&vpid==0);}
+/* random hostile messages and touches: a locked screen must never change */
+unsigned seed=7;int bad=0;OPEN();FILL(0,RED);FILL(1,RED);FILL(2,RED);lock();uint8_t*ls=snap();
+for(int k=0;k<6000;k++){if(vsock<0){SHUT();if(vopen(&ps,&pm))break;sm=mmap(0,VFRAME*VSLOTS,PROT_READ|PROT_WRITE,MAP_SHARED,pm,0);FILL(0,RED);vallow();}
+ struct vmsg m={rand_r(&seed)%20?VMAGIC:rand_r(&seed),rand_r(&seed)%5,rand_r(&seed)%4,vepoch-rand_r(&seed)%3};send(ps,&m,rand_r(&seed)%30?sizeof m:rand_r(&seed)%16,MSG_DONTWAIT|MSG_NOSIGNAL);vread();while(recv(ps,&x,sizeof x,MSG_DONTWAIT)>0);
+ if(k%500==0||k==5999){uint8_t*b=snap();if(memcmp(ls,b,(size_t)ST*H))bad++;free(b);}if(ui!=1)bad++;}
+CK("6,000 random messages never changed the locked screen",!bad);free(ls);SHUT();unlink(PIN_FILE);fails=0;until=0;ui=0;leave();sleepi=2;last_in=now();{char b[4096];while(read(pp[0],b,4096)>0);}}
+/* taps for altos-texts: only while it holds the lock on TAP_FILE, never while locked, off or hidden */
+#define TX(X,Y) do{T[0].x=(X);T[0].y=(Y);tdown(&T[0]);tup(&T[0]);}while(0)
+#define SW(b) vterm_input_write(vt,b,sizeof b-1);vterm_screen_flush_damage(vs)
+{int tl=open(TAP_FILE,O_RDWR|O_CREAT,0600);SW("\033[?1000h\033[?1006h");
+TX(300,400);NOINPUT("tap ignored when nobody holds the lock");unlink(TAP_FILE);TX(300,400);NOINPUT("tap ignored without the file");close(tl);
+tl=open(TAP_FILE,O_RDWR|O_CREAT,0600);flock(tl,LOCK_EX);TX(300,TOPY+10*CH+5);expect("tap is a click","\033[<0;17;11M\033[<0;17;11m");
+TX(0,TOPY);expect("top left","\033[<0;1;1M\033[<0;1;1m");TX(W-1,TOPY+ROWS*CH-1);{char e_[64];snprintf(e_,64,"\033[<0;%d;%dM\033[<0;%d;%dm",COLS,ROWS,COLS,ROWS);expect("bottom right",e_);}if(TOPY+ROWS*CH<KBY){TX(500,KBY-1);NOINPUT("below the last row");}
+T[0].x=300;T[0].y=900;tdown(&T[0]);T[0].y-=80;tmove(&T[0]);tup(&T[0]);{char b[200];int n=read(pp[0],b,199);b[n<0?0:n]=0;CK("drag scrolls, no click",n>0&&!strstr(b,"<0;"));}
+tap(K_HIDE);TX(300,900);NOINPUT("hidden: tap only shows the keyboard");CK("keyboard back",!hidden);
+TX(1000,20);NOINPUT("status line is never passed on");TX(1000,20);
+/* a touch that starts on the text and ends on the lock screen */
+strcpy(pin,"1234");pinl=4;storepin();wipe();T[0].x=300;T[0].y=900;tdown(&T[0]);lock();tup(&T[0]);NOINPUT("locked during a tap");CK("and is locked",ui==1);
+for(int y=0;y<H;y+=30)for(int x=0;x<W;x+=30){int c=(x-60)/330,r=(y-800)/240;if(x>=60&&y>=800&&c<3&&r<5)continue;TX(x,y);}NOINPUT("locked: no taps reach the program");
+T[1].down=1;T[1].text=1;T[1].moved=T[1].done=0;T[1].k=0;T[1].x=300;T[1].y=900;tup(&T[1]);NOINPUT("locked: even a live text touch is refused");
+opened=0;for(int y=0;y<H;y+=30)for(int x=0;x<W;x+=30){int c=(x-60)/330,r=(y-800)/240;if(x>=60&&y>=800&&c<3&&r<5)continue;TX(x,y);}CK("Texts cannot be opened while locked",!opened&&ui==1);
+until=0;PT(0);PT(1);PT(2);PT(3);OK_;CK("unlocked again",ui==0);unlink(PIN_FILE);
+T[1].down=1;T[1].text=1;T[1].moved=T[1].done=0;T[1].k=0;on=0;tup(&T[1]);NOINPUT("screen off: no taps");on=1;
+/* locked over home and settings: nothing on them can be used */
+strcpy(pin,"1234");pinl=4;storepin();wipe();
+for(int pg=PG_HOME;pg<=PG_SET;pg++){setpage(pg);lock();int b0=bright,s0=sleepi,k0=kbmode,e0=extras;napp=0;opened=0;pwr=0;for(int y=0;y<H;y+=30)for(int x=0;x<W;x+=30){int c=(x-60)/330,r=(y-800)/240;if(x>=60&&y>=800&&c<3&&r<5)continue;TX(x,y);T[0].x=x;T[0].y=y;tdown(&T[0]);T[0].x+=200;tmove(&T[0]);tup(&T[0]);}
+ CK(pg==PG_HOME?"locked over home: no tile or button works":"locked over settings: no setting changes",!napp&&!opened&&!pwr&&!offt&&ui==1&&page==pg&&bright==b0&&sleepi==s0&&kbmode==k0&&extras==e0);NOINPUT("and nothing reaches the terminal");
+ until=0;PT(0);PT(1);PT(2);PT(3);OK_;CK("unlock returns to the same page",ui==0&&page==pg);}
+setpage(PG_HOME);{int x,y,w,h;box(PG_HOME,A_TERM,&x,&y,&w,&h);napp=0;T[0].x=x+w/2;T[0].y=y+h/2;tdown(&T[0]);lock();until=0;PT(0);PT(1);PT(2);PT(3);OK_;tup(&T[0]);CK("a tile pressed before the lock does nothing after unlock",!napp&&page==PG_HOME);}
+setpage(PG_SET);{int x,y,w,h;box(PG_SET,S_BRIGHT,&x,&y,&w,&h);T[0].x=SLX;T[0].y=y+h/2;tdown(&T[0]);int b0=bright;lock();T[0].x=W;tmove(&T[0]);tup(&T[0]);CK("a slider drag cut by the lock stops",bright==b0);until=0;PT(0);PT(1);PT(2);PT(3);OK_;}
+unlink(PIN_FILE);setpage(PG_HOME);{int x,y,w,h;box(PG_HOME,A_TERM,&x,&y,&w,&h);napp=0;T[0].x=x+w/2;T[0].y=y+h/2;tdown(&T[0]);setpower(0);setpower(1);tup(&T[0]);CK("no PIN: a tile pressed before screen off does nothing",!napp);}
+on=0;item(A_TERM);on=1;CK("screen off: tiles do nothing",!napp);{int x,y,w,h;box(PG_HOME,A_TERM,&x,&y,&w,&h);T[1].down=1;T[1].text=3;T[1].done=1;T[1].k=0;T[1].sp=A_TERM;T[1].gen=pgen-1;T[1].x=x+w/2;T[1].y=y+h/2;tup(&T[1]);CK("a live press from before a page change or lock does nothing",!napp&&page==PG_HOME);}shot("home.png");
+item(A_TEXTS);CK("Texts tile opens Texts once",opened==1&&page==PG_APP);NOINPUT("Texts tile sends nothing");
+/* Texts and video together: a tap belongs to exactly one of them */
+{int ps,pm;uint8_t*sm;struct vmsg x;OPEN();FILL(0,0x2211ee);GOT(V_EPOCH);SEND(V_FRAME,0,vepoch);vread();CK("video showing while Texts holds the lock",vshow&&wanttaps());GOT(V_RELEASE);
+for(int y=TOPY+2;y<TOPY+VH;y+=40)for(int q=20;q<W-90;q+=130)TX(q,y);CK("picture taps go to the player",GOT(V_TOGGLE));NOINPUT("picture taps never become Texts taps");
+TX(W-20,TOPY+20);NOINPUT("the X never becomes a Texts tap");CK("X stopped it",GOT(V_STOP)&&!vshow);SEND(V_FRAME,0,vepoch);vread();CK("showing again",vshow);GOT(V_RELEASE);
+TX(300,TOPY+VH+5*CH);{char b[99];int n=read(pp[0],b,98);b[n<0?0:n]=0;CK("a tap below the picture is a Texts tap",n>0&&strstr(b,"<0;"));}CK("and not a player command",!GOT(V_TOGGLE));
+T[0].x=300;T[0].y=TOPY+100;tdown(&T[0]);T[0].y=TOPY+VH+200;tmove(&T[0]);tup(&T[0]);NOINPUT("touch starting on the picture never reaches Texts");GOT(V_TOGGLE);
+T[0].x=300;T[0].y=TOPY+100;tdown(&T[0]);vhide();tup(&T[0]);NOINPUT("nor if the picture vanishes under the finger");GOT(V_TOGGLE);SEND(V_FRAME,0,vepoch);vread();
+strcpy(pin,"1234");pinl=4;storepin();wipe();T[0].x=300;T[0].y=TOPY+100;tdown(&T[0]);lock();tup(&T[0]);NOINPUT("lock during a picture touch: nothing to Texts");CK("nor to the player",!GOT(V_TOGGLE)&&ui==1);TX(300,TOPY+100);TX(300,TOPY+VH+60);NOINPUT("locked with both: no taps");CK("locked with both: no commands",!GOT(V_TOGGLE)&&!vshow);
+#define LIVE() do{T[1].down=1;T[1].text=2;T[1].moved=T[1].done=0;T[1].k=0;T[1].x=300;T[1].y=TOPY+100;vshow=1;tup(&T[1]);vshow=0;}while(0)
+GOT(V_TOGGLE);LIVE();CK("locked: even a live picture touch sends nothing",!GOT(V_TOGGLE));
+until=0;PT(0);PT(1);PT(2);PT(3);OK_;unlink(PIN_FILE);GOT(V_EPOCH);on=0;LIVE();CK("screen off: a live picture touch sends nothing",!GOT(V_TOGGLE));on=1;LIVE();CK("unlocked and on: it does",GOT(V_TOGGLE));SEND(V_FRAME,0,vepoch);vread();CK("plays after unlock",vshow);
+opened=0;bar();item(A_TEXTS);CK("opening Texts stops and hides the video",opened==1&&GOT(V_STOP)&&!vshow);TX(300,TOPY+10*CH+5);{char b[99];int n=read(pp[0],b,98);b[n<0?0:n]=0;CK("its top rows are tappable again",n>0&&strstr(b,"<0;"));}
+SEND(V_FRAME,0,vepoch);vread();CK("plays again",vshow);GOT(V_RELEASE);
+bar();CK("going home pauses and hides the picture",GOT(V_PAUSE)&&!vshow&&page==PG_HOME);{uint8_t*a=snap();SEND(V_FRAME,0,vepoch);vread();SEND(V_FRAME,0,vepoch-1);vread();uint8_t*b=snap();CK("home: no frame reaches the screen",!memcmp(a,b,(size_t)ST*H)&&!vshow);free(a);free(b);}
+{uint32_t eh=vepoch;napp=0;item(A_TUBE);CK("YouTube tile returns to the running player",page==PG_APP&&napp==1&&strstr(lastapp,"main:youtube")&&GOT(V_EPOCH));SEND(V_FRAME,0,eh-1);vread();CK("a frame from before going home is refused",!vshow);SEND(V_FRAME,0,vepoch);vread();CK("the current frame shows again",vshow);}
+bar();item(A_SET);{uint8_t*a=snap();SEND(V_FRAME,0,vepoch);vread();uint8_t*b=snap();CK("settings: no frame reaches the screen",!memcmp(a,b,(size_t)ST*H)&&!vshow);free(a);free(b);}setpage(PG_APP);SHUT();}
+SW("\033[?1000l\033[?1006l");TX(300,400);NOINPUT("no click if the program did not ask for the mouse");flock(tl,LOCK_UN);close(tl);unlink(TAP_FILE);}
+/* ---- phone: dialer, call screens, and the lock while a call is up ---- */
+{int sv[2];socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_NONBLOCK,0,sv);phfd=sv[0];int ph=sv[1];unlink(PIN_FILE);ui=0;leave();setpage(PG_HOME);
+#define PHS(s_) do{send(ph,s_,strlen(s_),0);phread();}while(0)
+#define PHGOT() ({static char g_[200];int n_=recv(ph,g_,199,MSG_DONTWAIT);g_[n_<0?0:n_]=0;g_;})
+#define PHNONE(n) CK(n,!*PHGOT())
+#define CALLTAP(b_) do{int x_,y_,w_,h_;cbox(b_,&x_,&y_,&w_,&h_);TX(x_+w_/2,y_+h_/2);}while(0)
+#define NOTBTN(x_,y_) (cbtn(x_,y_)<0)
+ PHS("P 2 0\n");CK("missed calls on the Phone tile",pmissed==2);shot("home-phone.png");
+ item(A_PHONE);CK("Phone tile opens the dialer",page==PG_PHONE);CK("and marks missed calls seen",!strcmp(PHGOT(),"SEEN"));shot("dialer.png");
+ {const char*d_="6045551234";for(;*d_;d_++)item(*d_=='0'?10:*d_-'1');}CK("keypad enters the number",!strcmp(dnum,"6045551234"));
+ item(P_DEL);CK("delete removes a digit",!strcmp(dnum,"604555123"));item(3);item(P_CALL);CK("Call sends DIAL",!strcmp(PHGOT(),"DIAL 6045551234"));
+ const char*bad[]={"911","1911","+1911","112","988","604","6045551234567890"};for(unsigned i=0;i<sizeof bad/sizeof*bad;i++){strcpy(dnum,bad[i]);item(P_CALL);char n_[64];snprintf(n_,64,"refused in the dialer, nothing sent: %s",bad[i]);CK(n_,!*PHGOT()&&pmsg[0]);}
+ strcpy(dnum,"911");item(P_CALL);CK("emergency numbers get a clear message",strstr(pmsg,"emergency")!=0);shot("dial911.png");
+ /* incoming while unlocked, over an app with video */
+ setpage(PG_HOME);item(A_TERM);SW("\033[?1000l");NOINPUT("(drain)");
+ PHS("P 0 0\nC 1 2 2 3 -1 6045550000\n");CK("incoming call shows the call screen",cs==1&&ui==0);shot("incoming.png");
+ {uint8_t*a=snap();vterm_input_write(vt,"\033[2J\033[HSECRET\r\n",14);vterm_screen_flush_damage(vs);drawkb();uint8_t*b=snap();CK("nothing else draws over the call screen",!memcmp(a+(size_t)ST*TOPY,b+(size_t)ST*TOPY,(size_t)ST*(H-TOPY)));free(a);free(b);}
+ napp=0;for(int y=0;y<H;y+=45)for(int x=0;x<W;x+=45)if(NOTBTN(x,y))TX(x,y);NOINPUT("call screen: no touch reaches the terminal");PHNONE("call screen: only the buttons send anything");CK("and nothing opens",!napp&&page==PG_APP);
+ CALLTAP(0);CK("Decline ends that call",!strcmp(PHGOT(),"END 1"));PHS("P 1 0\n");CK("back to the app after the call",cs==0&&page==PG_APP);
+ /* incoming while locked */
+ strcpy(pin,"1234");pinl=4;storepin();wipe();lock();PHS("P 1 0\nC 2 2 2 3 -1 6045550001\n");CK("incoming over the lock screen",cs==1&&ui==1);{int x_,y_,w_,h_;cbox(1,&x_,&y_,&w_,&h_);uint32_t px_=((uint32_t*)(fb+(size_t)(y_+20)*ST))[x_+w_/2];CK("the call screen is shown, not the PIN pad",((px_>>8)&255)>120&&(px_&255)<80);}shot("incoming-locked.png");
+ for(int y=0;y<H;y+=45)for(int x=0;x<W;x+=45)if(NOTBTN(x,y)){TX(x,y);T[0].x=x;T[0].y=y;tdown(&T[0]);T[0].x+=150;tmove(&T[0]);tup(&T[0]);}
+ PHNONE("locked: other touches send nothing");CK("locked: the PIN pad cannot be used meanwhile",pinl==0&&ui==1);NOINPUT("locked: nothing reaches the terminal");
+ CALLTAP(1);CK("Answer answers that call",!strcmp(PHGOT(),"ANSWER 2"));
+ PHS("P 1 0\nC 2 3 2 3 5 6045550001\n");CK("in a call, still locked",cs==2&&ui==1);shot("incall-locked.png");
+ for(int y=0;y<H;y+=45)for(int x=0;x<W;x+=45)if(NOTBTN(x,y))TX(x,y);PHNONE("in a call: other touches send nothing");CK("still locked",ui==1&&pinl==0);
+ CALLTAP(2);CK("Mute",!strcmp(PHGOT(),"MUTE on"));PHS("P 1 1\nC 2 3 2 3 6 6045550001\n");CALLTAP(2);CK("Unmute",!strcmp(PHGOT(),"MUTE off"));
+ setpower(0);setpower(1);CK("screen off and on during a call: call screen, still locked",cs==2&&ui==1&&on);{int x_,y_,w_,h_;cbox(3,&x_,&y_,&w_,&h_);uint32_t px_=((uint32_t*)(fb+(size_t)(y_+20)*ST))[x_+w_/2];CK("and it shows the call (End button), not the PIN pad",(px_&255)>140&&((px_>>8)&255)<80);}
+ CALLTAP(3);CK("End ends the call",!strcmp(PHGOT(),"END 2"));PHS("P 1 0\n");CK("after the call: the lock screen again",cs==0&&ui==1);
+ {uint8_t*a=snap();drawpin();uint8_t*b=snap();CK("and it is the normal lock screen",!memcmp(a,b,(size_t)ST*H));free(a);free(b);}
+ /* a call rings in while the screen is off */
+ setpower(0);PHS("P 1 0\nC 3 2 2 3 -1 6045550002\n");CK("incoming call turns the screen on, still locked",on&&ui==1&&cs==1);shot("incoming-wake.png");{uint8_t*a_=snap();drawcall(1);uint8_t*b_=snap();size_t d_=0;while(d_<(size_t)ST*H&&a_[d_]==b_[d_])d_++;CK("woken by a call: exactly the call screen, nothing of the lock screen",d_==(size_t)ST*H);if(d_<(size_t)ST*H)printf("   first difference at y %zu\n",d_/ST);free(a_);free(b_);}PHS("P 2 0\n");CK("missed: back to the lock screen",cs==0&&ui==1&&pmissed==2);
+ PT(0);PT(1);PT(2);PT(3);OK_;CK("unlocks normally afterwards",ui==0);
+ /* the order the modem reported on the phone: an incoming call first as "setup", then "incoming", with the screen off and locked */
+ strcpy(pin,"1234");pinl=4;storepin();wipe();lock();setpower(0);PHS("P 2 0\nC 9 10 2 3 -1 6045550009\n");CK("incoming call in setup wakes the screen",on&&cs==1&&ui==1);
+ PHS("P 2 0\nC 9 2 2 3 -1 6045550009\n");{uint8_t*a_=snap();drawcall(1);uint8_t*b_=snap();CK("then incoming: exactly the call screen",!memcmp(a_,b_,(size_t)ST*H));free(a_);free(b_);}
+ PHS("P 2 0\nC 9 3 2 3 0 6045550009\n");setpower(0);setpower(1);{uint8_t*a_=snap();drawcall(1);uint8_t*b_=snap();CK("power off and on in a call: exactly the call screen",!memcmp(a_,b_,(size_t)ST*H));free(a_);free(b_);}
+ PHS("P 2 0\nC 9 2 2 3 -1 6045550009\n");setpower(0);{uint8_t*a_=snap();PHS("P 2 0\nC 9 2 2 3 -1 6045550009\n");CK("a ringing call turned off by power stays off until it changes",!on);free(a_);}
+ PHS("P 3 0\n");CK("ended: locked",cs==0&&ui==1);setpower(1);PT(0);PT(1);PT(2);PT(3);OK_;unlink(PIN_FILE);
+ /* a tap started before the call screen does nothing after it */
+ setpage(PG_HOME);{int x,y,w,h;box(PG_HOME,A_TERM,&x,&y,&w,&h);napp=0;T[0].x=x+w/2;T[0].y=y+h/2;tdown(&T[0]);PHS("P 2 0\nC 4 2 2 3 -1 6045550003\n");tup(&T[0]);CK("a tile pressed before a call rings in opens nothing",!napp);PHNONE("and sends nothing");}
+ {int x,y,w,h;cbox(1,&x,&y,&w,&h);T[0].x=x+w/2;T[0].y=y+h/2;tdown(&T[0]);PHS("P 2 0\n");PHS("P 2 0\nC 5 2 2 3 -1 6045550004\n");tup(&T[0]);PHNONE("a press on Answer for an earlier call does nothing for a new one");}
+ {int x,y,w,h;cbox(1,&x,&y,&w,&h);T[1].down=1;T[1].text=4;T[1].done=1;T[1].k=0;T[1].sp=1;T[1].gen=cgen-1;T[1].x=x+w/2;T[1].y=y+h/2;tup(&T[1]);PHNONE("a live press from before the call changed does nothing");}
+ PHS("P 2 0\n");
+ /* powering off: calls are ignored */
+ {int u0=ui;ui=6;uint8_t*a=snap();PHS("P 2 0\nC 6 2 2 3 -1 6045550005\n");uint8_t*b=snap();CK("powering off: a call draws nothing",!memcmp(a,b,(size_t)ST*H));free(a);free(b);PHS("P 2 0\n");ui=u0;cs=0;leave();}
+ /* screen off during a connected call, and the ringer */
+ unlink(PIN_FILE);ui=0;leave();setpage(PG_HOME);PHGOT();
+ PHS("P 0 0\nC 8 2 2 3 -1 6045550007\n");{int v0=vol;volkey(1);CK("volume button while ringing in: silences, volume unchanged",!strcmp(PHGOT(),"SILENCE")&&vol==v0);}
+ conn_t=0;last_in=now()-60000;calltick();CK("a call ringing in never turns the screen off",on&&cs==1);
+ PHS("P 0 0\nC 8 3 2 3 0 6045550007\n");CK("connected: timer starts",conn_t>0&&cs==2);last_in=now();calltick();CK("touched recently: screen stays on",on);
+ conn_t=now()-11000;last_in=now()-11000;calltick();CK("10 s into the call: screen off",!on&&cblank);CK("and not locked",ui==0);
+ for(int y=0;y<H;y+=60)for(int x=0;x<W;x+=60)TX(x,y);PHNONE("screen off: no button works");
+ setpower(1);CK("power: back to the call screen, still unlocked",on&&cs==2&&ui==0&&!cblank);
+ conn_t=now()-11000;last_in=now()-11000;calltick();CK("off again",!on);PHS("P 0 0\n");CK("the call ends: screen back on, home again",on&&cs==0&&ui==0&&page==PG_HOME);
+ strcpy(pin,"1234");pinl=4;storepin();wipe();PHS("P 0 0\nC 9 3 2 3 0 6045550008\n");conn_t=now()-11000;last_in=now()-11000;calltick();CK("locked or not, the call turns the screen off without locking",!on&&ui==0);
+ setpower(1);CK("first press wakes it, unlocked",on&&ui==0);setpower(0);CK("a second press turns it off and, with a PIN set, locks",ui==1);setpower(1);PHS("P 0 0\n");CK("after the call: lock screen",cs==0&&ui==1&&on);PT(0);PT(1);PT(2);PT(3);OK_;unlink(PIN_FILE);
+ /* hostile reports */
+ {const char*h[]={"P -1 0\n","P 1 7\nC 1 2 2 3 -1 6045550000\n","P 0 0\nC 999 2 2 3 -1 1\n","P 0 0\nC 1 2 2 3 -1 \033[31m604;rm\n","P 0 0\nC 1 2 2 3 -1 012345678901234567890123456789\n","E \033]0;x\007bad\n","garbage","P 0 0\nC 1 2 2 3 99999999 6045550000\n"};
+  for(unsigned i=0;i<sizeof h/sizeof*h;i++){PHS(h[i]);}PHS("P 0 0\nC 1 2 2 3 -1 \033[31m604;rm\n");CK("a number with other characters is not shown",cs==1&&!strcmp(pc[0].num,"-"));
+  PHS("P 0 0\n");unsigned sd=11;for(int i=0;i<20000;i++){char b[300];int n=rand_r(&sd)%299;for(int k=0;k<n;k++)b[k]=rand_r(&sd)%4?"PC E0123456789\n -+#*"[rand_r(&sd)%20]:rand_r(&sd)%256;b[n]=0;send(ph,b,n,0);phread();}
+  PHS("P 0 0\n");CK("20,000 random reports: still sane",cs==0&&npc==0&&pmissed==0);}
+ /* random touches while locked with a call ringing in: never unlocks, only call commands */
+ strcpy(pin,"1234");pinl=4;storepin();wipe();lock();PHS("P 0 0\nC 7 2 2 3 -1 6045550006\n");{unsigned sd=5;int esc=0,odd=0;for(int i=0;i<20000;i++){struct touch*t=&T[rand_r(&sd)%3];t->x=rand_r(&sd)%W;t->y=rand_r(&sd)%H;if(!t->down)tdown(t);else if(rand_r(&sd)%2)tmove(t);else tup(t);
+  if(i%1000==0)PHS(i%2000?"P 0 0\nC 7 3 2 3 1 6045550006\n":"P 0 0\nC 7 2 2 3 -1 6045550006\n");if(ui!=1)esc++;char*g=PHGOT();if(*g&&strncmp(g,"ANSWER 7",8)&&strncmp(g,"END 7",5)&&strncmp(g,"MUTE",4))odd++;}
+  CK("20,000 random touches during a call: never unlocked",!esc);CK("and only Answer, End or Mute were ever sent",!odd);}
+ PHS("P 0 0\n");close(ph);phread();CK("service gone: no call",cs==0&&phfd<0);unlink(PIN_FILE);fails=0;until=0;ui=0;leave();setpage(PG_HOME);}
+int fl=open(TAP_FILE,O_RDWR|O_CREAT,0600);flock(fl,LOCK_EX);SW("\033[?1000h\033[?1006h");srand(1);strcpy(pin,"90817263");pinl=8;storepin();wipe();int esc=0,was=0;for(int i=0;i<FUZZ;i++){struct touch*t=&T[rand()%4];t->x=rand()%W;t->y=rand()%H;if(!t->down)tdown(t);else if(rand()%2)tmove(t);else tup(t);if(i%997==0)setpower(1);if(i%5000==0&&!ui)lock();if(was==1&&ui!=1)esc++;was=ui;if(!haspin())esc++;if(pwr>1)pwr=1;if(ui==6){ui=1;drawpin();}if(i%7==0){t->t-=500;ttick();}char b[4096];while(read(pp[0],b,4096)>0);}
+vend();CK("random touches never escaped the lock",!esc);unlink(PIN_FILE);printf("fuzz done, failed checks=%d\n",tfail);return tfail!=0;}

@@ -1,0 +1,11 @@
+#!/bin/sh
+# altos-smsd: keeps the text message listener running. Off switch: touch /etc/altos/sms-off
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin; P=
+trap '[ -n "$P" ] && kill $P 2>/dev/null; exit 0' TERM INT
+exec 9>/run/altos-smsd.lock; flock -n 9 || { echo "already running"; exit 0; }
+w=5
+while [ ! -e /etc/altos/sms-off ]; do
+  p=$(qrtr-lookup 2>/dev/null | awk '$1==5 && $4==0 {print $5; exit}')
+  if [ -n "$p" ]; then a=$(date +%s); altos-sms listen $p </dev/null 9>&- & P=$!; wait $P; P=; echo "$(date +%T) listener ended"; [ $(($(date +%s)-a)) -gt 600 ] && w=5; fi
+  sleep $w 9>&-; [ $w -lt 300 ] && w=$((w*2))
+done

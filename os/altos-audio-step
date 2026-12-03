@@ -1,0 +1,48 @@
+#!/bin/sh
+# AltOS speaker bring-up, by hand, one step at a time: step 1 | step 2 | step 3
+# Nothing here runs at boot. A reboot undoes all of it. Never touches modem, rmtfs, persist or any partition.
+A=/opt/altos-audio; M=$A/modules
+alsa() { b=$1; shift; ALSA_CONFIG_DIR=$A/root/usr/share/alsa ALSA_CONFIG_PATH=$A/root/usr/share/alsa/alsa.conf $A/root/lib/ld-musl-aarch64.so.1 --library-path $A/root/usr/lib:$A/root/lib $A/root/usr/bin/$b "$@"; }
+load() { for m in "$@"; do n=${m%.ko}; grep -q "^${n#audio_}_dlkm \|^$n " /proc/modules && { echo "already: $m"; continue; }
+  echo "== insmod $m"; insmod $M/$m || { echo "FAILED: $m, stopping"; dmesg | tail -15; exit 1; }
+  dmesg | tail -n 40 | grep -iE "error|fail|oops|bug:|panic" | grep -vE "DEBUG kernel|\*\*" | tail -3; done; }
+st() { cat /sys/bus/msm_subsys/devices/subsys2/state; }
+case "$1" in
+1) [ "$(cat /sys/bus/msm_subsys/devices/subsys2/name)" = adsp ] || { echo "subsys2 is not adsp, stopping"; exit 1; }
+   echo "ADSP state before: $(st)"
+   grep -q "^q6_pdr_dlkm " /proc/modules && { echo "audio modules already loaded: reboot first"; exit 1; }
+   # q6_pdr asks the service locator (pd-mapper) where the audio service is, once, as it loads. The answer must reach
+   # q6_notifier, so pd-mapper is paused until both are loaded (at most a few seconds; the kernel waits for the answer).
+   P=$(pidof pd-mapper); [ -n "$P" ] || { echo "pd-mapper is not running, stopping"; exit 1; }
+   kill -STOP $P; trap "kill -CONT $P" EXIT
+   insmod $M/audio_q6_pdr.ko && insmod $M/audio_q6_notifier.ko; r=$?
+   kill -CONT $P; trap - EXIT; echo "pd-mapper paused for both modules, insmod result $r"; [ $r = 0 ] || exit 1
+   sleep 1; load audio_apr.ko
+   dmesg | tail -n 20 | grep -iE "audio_notif|PDR_ADSP|in use" || echo "(no notifier message yet)"
+   load audio_wglink.ko audio_adsp_loader.ko
+   [ -w /sys/kernel/boot_adsp/boot ] || { echo "no boot_adsp control, stopping"; exit 1; }
+   echo "== starting the ADSP"; echo 1 > /sys/kernel/boot_adsp/boot
+   for i in $(seq 1 40); do [ "$(st)" = ONLINE ] && break; sleep 1; done
+   sleep 3; echo "ADSP state after: $(st)"; dmesg | grep -iE "lpass|adsp|apr|Q6 is|sysmon|audio_not|in use" | grep -v adsprpc | tail -12 ;;
+2) [ "$(st)" = ONLINE ] || { echo "ADSP is not ONLINE, run step 1 first"; exit 1; }
+   load audio_q6.ko audio_usf.ko audio_pinctrl_wcd.ko audio_pinctrl_lpi.ko audio_swr.ko audio_wcd_core.ko audio_swr_ctrl.ko audio_wsa881x.ko \
+     audio_platform.ko audio_wcd_cpe.ko audio_cpe_lsm.ko audio_hdmi.ko audio_stub.ko audio_wcd9xxx.ko audio_mbhc.ko audio_wcd9335.ko \
+     audio_wcd_spi.ko audio_wcd934x.ko audio_digital_cdc.ko audio_analog_cdc.ko audio_msm_sdw.ko audio_native.ko audio_machine_sdm660.ko
+   sleep 3; mdev -s; echo "== cards"; cat /proc/asound/cards; grep -i multimedia1 /proc/asound/pcm; ls /dev/snd | head
+   alsa amixer -c 0 controls > /run/altos-mixer.txt 2>&1; echo "$(wc -l < /run/altos-mixer.txt) mixer controls (saved in /run/altos-mixer.txt)"
+   grep -iE "aw881|SEC_MI2S_RX (Channels|Audio Mixer MultiMedia1)" /run/altos-mixer.txt
+   dmesg | grep -iE "aw881|sdm660-asoc|snd-card" | tail -8 ;;
+3) [ -e /proc/asound/card0 ] || { echo "no sound card, run step 2 first"; exit 1; }
+   D=$(grep -i "MultiMedia1 " /proc/asound/pcm | head -1 | cut -d: -f1 | cut -d- -f2 | sed 's/^0*//'); D=${D:-0}
+   echo "== routing MultiMedia1 (pcm $D) to the speaker link"
+   alsa amixer -D hw:0 -q cset name='SEC_MI2S_RX Channels' One; alsa amixer -D hw:0 -q cset name='aw881xx_mode_switch' spk
+   alsa amixer -D hw:0 -q cset name='SEC_MI2S_RX Audio Mixer MultiMedia1' 1
+   echo "== playing a 0.8 s, 200 Hz tone at -40 dBFS"; alsa aplay -D hw:0,$D $A/tone-200hz-quiet.wav; r=$?
+   alsa amixer -D hw:0 -q cset name='SEC_MI2S_RX Audio Mixer MultiMedia1' 0
+   echo "aplay exit $r"; dmesg | grep -iE "aw881|q6asm|q6adm|afe|msm_pcm|error" | tail -12 ;;
+route) [ -e /proc/asound/card0 ] || { echo "no sound card"; exit 1; }
+   alsa amixer -D hw:0 -q cset name='SEC_MI2S_RX Channels' One && alsa amixer -D hw:0 -q cset name='aw881xx_mode_switch' spk &&
+   alsa amixer -D hw:0 -q cset name='SEC_MI2S_RX Audio Mixer MultiMedia1' 1 &&
+   alsa amixer -D hw:0 -q cset name='SEC_MI2S_RX Audio Mixer MultiMedia2' 1 && echo "speaker routed (streams 0 and 1)" ;;
+*) echo "usage: step 1|2|3|route"; exit 2 ;;
+esac

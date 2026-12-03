@@ -1,0 +1,9 @@
+#!/bin/sh
+# Started by altos-term (Menu, Start YouTube) with the channel on fd 3 and the frames on fd 4.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin; R=/opt/altos-video; [ -x $R/usr/bin/altos-play ] || exit 1
+cp /etc/resolv.conf $R/etc/resolv.conf 2>/dev/null
+# sound: only the playback device and the card's control (the jail refuses mixer writes); minors change between boots
+mkdir -p $R/dev/snd; for d in controlC0 pcmC0D0p; do [ -c /dev/snd/$d ] || continue; set -- $(stat -c '%t %T' /dev/snd/$d)
+  mknod -m 600 $R/dev/snd/.$d c $((0x$1)) $((0x$2)) 2>/dev/null || continue; chown 5001:5001 $R/dev/snd/.$d && mv -f $R/dev/snd/.$d $R/dev/snd/$d; done
+tmux -u new-window -S -n youtube "exec altos-jail 5001 $R /usr/bin/youtube-tui" 3<&- 4<&- </dev/null >/dev/null 2>&1
+ALTOS_VIDEO_FDS=1 exec altos-jail 5001 $R /usr/bin/altos-play

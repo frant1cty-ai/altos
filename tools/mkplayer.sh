@@ -1,0 +1,5 @@
+set -e; P=$1; tar -xpzf downloads/alpine/alpine-minirootfs-3.24.4-aarch64.tar.gz -C $P; cp /etc/resolv.conf $P/etc/; E="/usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin"
+chroot $P $E apk add --no-cache mpv-libs yt-dlp youtube-tui ca-certificates ncurses-terminfo-base 2>&1 | tail -1; : > $P/etc/resolv.conf
+install -m 755 build/altos-play.bin $P/usr/bin/altos-play; install -D -m 755 os/mpv-shim $P/usr/local/bin/mpv; mkdir -p $P/home/tube $P/run/altos-play; echo 'tube:x:5001:5001::/home/tube:/bin/sh' >> $P/etc/passwd
+chown -R 5001:5001 $P/home/tube $P/run/altos-play; chmod 700 $P/home/tube $P/run/altos-play; find $P -xdev -perm /6000 -type f -exec chmod u-s,g-s {} +
+echo "setuid left: $(find $P -xdev -perm /6000 -type f | wc -l)"; echo "world-writable outside tmp: $(find $P -xdev -perm -0002 ! -type l ! -path "$P/tmp*" ! -path "$P/var/tmp*" | wc -l)"; chroot $P $E sh -c 'ldd /usr/bin/altos-play | grep -c "not found"; ls -l /usr/bin/altos-play /usr/local/bin/mpv; command -v deno yt-dlp youtube-tui'; du -sm $P | cut -f1; echo 'tar'; tar -C $P --numeric-owner --exclude=./dev/* --exclude=./proc/* -czf build/altos-player.tgz .; ls -l build/altos-player.tgz

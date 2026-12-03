@@ -1,0 +1,929 @@
+/* altos-term: framebuffer terminal + touch keyboard for the Cat S62 (mdss fb, FocalTech touch). */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/fb.h>
+#include <linux/input.h>
+#include <poll.h>
+#include <pty.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <crypt.h>
+#include <sys/random.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include "altos-video.h"
+#include <unistd.h>
+#include <vterm.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
+
+#ifndef PIN_FILE
+#define PIN_FILE "/etc/altos/pin"
+#define FAIL_FILE "/var/lib/altos/pin-fails"
+#define UI_FILE "/var/lib/altos/ui.conf"
+#endif
+#ifndef TAP_FILE
+#define TAP_FILE "/run/altos-tap"
+#endif
+#ifndef OPEN_TEXTS
+#define OPEN_TEXTS() spawn("exec tmux new-window -S -n texts /usr/bin/altos-texts")
+#endif
+#ifndef POWEROFF
+#define POWEROFF() (sync(), kill(1, SIGUSR2)) /* busybox init: stop everything, unmount, power off */
+#endif
+#ifndef VIDEO_CMD
+#define VIDEO_CMD "/usr/bin/altos-video"
+#endif
+#ifndef OPEN_APP
+#define OPEN_APP(cmd) spawn(cmd)
+#endif
+#ifndef PHONE_SOCK
+#define PHONE_SOCK "/run/altos-phone.sock"
+#endif
+#ifndef CALL_LOG
+#define CALL_LOG "/var/lib/altos/calls"
+#endif
+#ifndef PIN_ROUNDS
+#define PIN_ROUNDS 100000
+#endif
+
+#define CW 18
+#define CH 36
+/* accent colour: purple. ACR/G/B fills, ACR2.. light text on dark, ACRD.. pressed */
+#define ACR 147
+#define ACG 112
+#define ACB 219
+#define ACR2 177
+#define ACG2 150
+#define ACB2 240
+#define ACRD 118
+#define ACGD 88
+#define ACBD 182
+#define MAXR 6
+#define MAXK 12
+static int W, H, ST, COLS, ROWS, TOPY = 64, KBY, fbd, pty_fd, on = 1;
+static uint8_t *fb; static struct fb_var_screeninfo v;
+static FT_Library ftl; static FT_Face face[2]; static int nface, base;
+static VTerm *vt; static VTermScreen *vs; static VTermPos cur; static int curvis = 1, dirty = 1;
+static int shift, ctrl, alt, sym, hidden, ui; /* ui: 0 normal, else a PIN screen (6: powering off) */
+enum { PG_APP, PG_HOME, PG_SET, PG_PHONE }; static int page = PG_HOME, pgen;
+enum { A_CLAUDE, A_PHONE, A_TEXTS, A_TUBE, A_TERM, A_WIFI, A_SET, A_LOCK, A_OFF, A_N }; /* home items */
+#define NT 7 /* home tiles */
+enum { P_PAD = 0, P_DEL = 12, P_CALL, P_REC, P_N = P_REC + 3 }; /* phone page items: 12 keys, delete, call, 3 recent calls */
+/* calls, as reported by altos-phoned. cs: 0 no call, 1 a call is ringing in, 2 in a call. While cs != 0 the call screen
+   replaces everything, even the lock screen, and only its buttons work. */
+struct pcall { int id, state, dir, secs; char num[24]; };
+static struct pcall pc[4]; static int npc, pmissed, pmuted, cs, cgen, phfd = -1, cblank; static long phnext, conn_t; /* cblank: screen off because of a call, not locked */
+enum { S_BRIGHT, S_SLEEP, S_KBD, S_EXTRA, S_LOCK, S_PIN, S_NOPIN, S_WIFI, S_N, S_OFF }; /* settings items */ /* what is on screen when unlocked; pgen changes with it */
+static int kbmode, extras = 1, pref, vol = 6; static long volshow; /* vol: 0..15, sent to the player; volshow: when the level bar goes */ /* keyboard: 0 phone style, 1 terminal; extras: the phone keyboard's Esc/Tab/arrows row */
+static int bright = 200, sleepi = 2; static const int sleeps[] = {30, 60, 120, 300, 0}; static long last_in; static volatile sig_atomic_t quit;
+
+static uint32_t px(int r, int g, int b) { return (uint32_t)r << v.red.offset | (uint32_t)g << v.green.offset | (uint32_t)b << v.blue.offset | (v.transp.length ? 255u << v.transp.offset : 0); }
+static void rect(int x, int y, int w, int h, int r, int g, int b) {
+  uint32_t c = px(r, g, b);
+  if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; }
+  if (x + w > W) w = W - x; if (y + h > H) h = H - y;
+  for (int j = 0; j < h; j++) { uint32_t *p = (uint32_t *)(fb + (size_t)(y + j) * ST) + x; for (int i = 0; i < w; i++) p[i] = c; }
+}
+static int pick(uint32_t ch, FT_UInt *gi) { /* the face to draw ch with: pref first, then any, else a replacement mark */
+  if (pref < nface && (*gi = FT_Get_Char_Index(face[pref], ch))) return pref;
+  for (int k = 0; k < nface; k++) if ((*gi = FT_Get_Char_Index(face[k], ch))) return k;
+  *gi = FT_Get_Char_Index(face[0], 0xFFFD); return 0;
+}
+static void glyph(uint32_t ch, int x, int y, int cw, int bl, int fr, int fg, int fb_, int br, int bg, int bb) {
+  FT_UInt gi; int k = pick(ch, &gi);
+  if (FT_Load_Glyph(face[k], gi, FT_LOAD_RENDER)) return;
+  FT_GlyphSlot g = face[k]->glyph; int gx = x + g->bitmap_left, gy = y + bl - g->bitmap_top; (void)cw;
+  for (unsigned j = 0; j < g->bitmap.rows; j++) for (unsigned i = 0; i < g->bitmap.width; i++) {
+    int X = gx + (int)i, Y = gy + (int)j, a = g->bitmap.buffer[j * g->bitmap.pitch + i];
+    if (!a || X < 0 || Y < 0 || X >= W || Y >= H) continue;
+    ((uint32_t *)(fb + (size_t)Y * ST))[X] = px(br + (fr - br) * a / 255, bg + (fg - bg) * a / 255, bb + (fb_ - bb) * a / 255);
+  }
+}
+/* Block elements and light box lines are drawn directly so they join up with no gaps. */
+static int special(uint32_t c, int x, int y, int r, int g, int b) {
+  if (c == 0x2588) { rect(x, y, CW, CH, r, g, b); return 1; }
+  if (c == 0x2580) { rect(x, y, CW, CH / 2, r, g, b); return 1; }
+  if (c >= 0x2581 && c <= 0x2587) { int h = CH * (c - 0x2580) / 8; rect(x, y + CH - h, CW, h, r, g, b); return 1; }
+  if (c >= 0x2589 && c <= 0x258F) { rect(x, y, CW * (0x2590 - c) / 8, CH, r, g, b); return 1; }
+  if (c == 0x2590) { rect(x + CW / 2, y, CW - CW / 2, CH, r, g, b); return 1; }
+  if (c >= 0x2596 && c <= 0x259F) { /* quadrants: 1=UL 2=UR 4=LL 8=LR */
+    static const uint8_t q[] = {4, 8, 1, 13, 9, 7, 11, 2, 6, 14}; int m = q[c - 0x2596];
+    if (m & 1) rect(x, y, CW / 2, CH / 2, r, g, b);
+    if (m & 2) rect(x + CW / 2, y, CW / 2, CH / 2, r, g, b);
+    if (m & 4) rect(x, y + CH / 2, CW / 2, CH / 2, r, g, b);
+    if (m & 8) rect(x + CW / 2, y + CH / 2, CW / 2, CH / 2, r, g, b);
+    return 1;
+  }
+  int mx = x + CW / 2 - 1, my = y + CH / 2 - 1, L = 0, R = 0, U = 0, D = 0;
+  switch (c) {
+    case 0x2500: L = R = 1; break; case 0x2502: U = D = 1; break;
+    case 0x250C: case 0x256D: R = D = 1; break; case 0x2510: case 0x256E: L = D = 1; break;
+    case 0x2514: case 0x2570: R = U = 1; break; case 0x2518: case 0x256F: L = U = 1; break;
+    case 0x251C: R = U = D = 1; break; case 0x2524: L = U = D = 1; break;
+    case 0x252C: L = R = D = 1; break; case 0x2534: L = R = U = 1; break; case 0x253C: L = R = U = D = 1; break;
+    default: return 0;
+  }
+  if (L) rect(x, my, CW / 2 + 1, 2, r, g, b);
+  if (R) rect(mx, my, x + CW - mx, 2, r, g, b);
+  if (U) rect(mx, y, 2, CH / 2 + 1, r, g, b);
+  if (D) rect(mx, my, 2, y + CH - my, r, g, b);
+  return 1;
+}
+static int x0(void) { return (W - COLS * CW) / 2; }
+/* ---- video: the player never touches the screen; frames are drawn here and only when vmay() ---- */
+static int vsock = -1, vshow, vrate, vhot; static pid_t vpid; static uint8_t *vmem; static uint32_t vepoch; static long vsec;
+static int vmay(void) { return vsock >= 0 && ui == 0 && on && page == PG_APP && !cs; }
+static void cell(int row, int col) {
+  if (vshow && TOPY + row * CH < TOPY + VH) return; /* under the picture */
+  if (ui || page != PG_APP || cs) return; /* nothing from the terminal may show on the lock screen, home, settings or a call */
+  VTermScreenCell c; VTermPos p = {row, col};
+  if (!vterm_screen_get_cell(vs, p, &c)) return;
+  if (c.chars[0] == (uint32_t)-1) return; /* right half of a wide character */
+  vterm_screen_convert_color_to_rgb(vs, &c.fg); vterm_screen_convert_color_to_rgb(vs, &c.bg);
+  VTermColor f = c.fg, b = c.bg; int rev = c.attrs.reverse;
+  if (curvis && cur.row == row && cur.col == col) rev = !rev;
+  if (rev) { VTermColor t = f; f = b; b = t; }
+  int x = x0() + col * CW, y = TOPY + row * CH, w = CW * (c.width > 1 ? c.width : 1);
+  rect(x, y, w, CH, b.rgb.red, b.rgb.green, b.rgb.blue);
+  if (c.attrs.conceal || !c.chars[0] || c.chars[0] == ' ') goto ul;
+  if (!special(c.chars[0], x, y, f.rgb.red, f.rgb.green, f.rgb.blue)) {
+    glyph(c.chars[0], x, y, w, base, f.rgb.red, f.rgb.green, f.rgb.blue, b.rgb.red, b.rgb.green, b.rgb.blue);
+    if (c.attrs.bold) glyph(c.chars[0], x + 1, y, w, base, f.rgb.red, f.rgb.green, f.rgb.blue, b.rgb.red, b.rgb.green, b.rgb.blue);
+  }
+ul:
+  if (c.attrs.underline) rect(x, y + CH - 4, w, 2, f.rgb.red, f.rgb.green, f.rgb.blue);
+}
+static int damage(VTermRect r, void *u) { (void)u; for (int i = r.start_row; i < r.end_row; i++) for (int j = r.start_col; j < r.end_col; j++) cell(i, j); dirty = 1; return 1; }
+static int movecur(VTermPos p, VTermPos o, int vis, void *u) { (void)u; cur = p; curvis = vis; cell(o.row, o.col); cell(p.row, p.col); dirty = 1; return 1; }
+static int prop(VTermProp p, VTermValue *val, void *u) { (void)u; if (p == VTERM_PROP_CURSORVISIBLE) { curvis = val->boolean; cell(cur.row, cur.col); dirty = 1; } return 1; }
+static VTermScreenCallbacks cbs = {.damage = damage, .movecursor = movecur, .settermprop = prop};
+static void out(const char *s, size_t n, void *u) { (void)u; while (n) { ssize_t k = write(pty_fd, s, n); if (k < 0) { if (errno == EINTR) continue; if (errno == EAGAIN) { usleep(1000); continue; } return; } s += k; n -= k; } }
+
+static void light(int n) { int d = open("/sys/class/leds/lcd-backlight/brightness", O_WRONLY | O_CLOEXEC); if (d >= 0) { dprintf(d, "%d", n); close(d); } }
+static long now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+/* UI text in DejaVu Sans (proportional). */
+static int utf8(const char *s, uint32_t *cp, int max) {
+  const uint8_t *p = (const uint8_t *)s; int n = 0;
+  while (*p && n < max) { uint32_t c = *p++; int more = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0; if (more) c &= 0x3f >> more;
+    while (more-- && (*p & 0xc0) == 0x80) c = c << 6 | (*p++ & 63); cp[n++] = c; }
+  return n;
+}
+static int adv(uint32_t ch) { FT_UInt gi; int k = pick(ch, &gi); return FT_Load_Glyph(face[k], gi, FT_LOAD_DEFAULT) ? 0 : (int)(face[k]->glyph->advance.x >> 6); }
+/* Vertically centred on cy; align 0 centres on x, 1 starts at x, 2 ends at x. Returns the width. */
+static int utext32(const uint32_t *cp, int n, int x, int cy, int size, int fr, int fg, int fb_, int r, int g, int b, int align) {
+  for (int i = 0; i < nface; i++) FT_Set_Pixel_Sizes(face[i], 0, size);
+  pref = nface > 1; int w = 0; for (int i = 0; i < n; i++) w += adv(cp[i]);
+  FT_Face f = face[pref]; int bl = (int)((f->size->metrics.ascender + f->size->metrics.descender) >> 6) / 2;
+  int px_ = align == 0 ? x - w / 2 : align == 1 ? x : x - w;
+  for (int i = 0; i < n; i++) { glyph(cp[i], px_, cy, 0, bl, fr, fg, fb_, r, g, b); px_ += adv(cp[i]); }
+  pref = 0; for (int i = 0; i < nface; i++) FT_Set_Pixel_Sizes(face[i], 0, 29);
+  return w;
+}
+static int utext(const char *s, int x, int cy, int size, int fr, int fg, int fb_, int r, int g, int b, int align) { uint32_t cp[64]; int n = utf8(s, cp, 64); return utext32(cp, n, x, cy, size, fr, fg, fb_, r, g, b, align); }
+
+/* Keyboard. Characters are sent on release (slide to correct; another finger down sends the first), control keys act on
+   touch, sliding on space moves the cursor. Two styles: phone (the default, 4 rows plus an optional Esc/Tab/arrows row, no
+   hold-for-symbol, which typed wrong characters) and terminal (the older 6 rows; holding a key types its corner symbol). */
+enum { K_ESC = 1, K_TAB, K_CTRL, K_UP, K_DN, K_LT, K_RT, K_SHIFT, K_BS, K_SYM, K_SYM2, K_ENT, K_STAB, K_ALT, K_HIDE, K_HOME, K_END, K_PGUP, K_PGDN, K_DEL, K_KBD, K_PAD };
+struct key { int c; const char *l; int w; int alt; };
+#define L(c, a) {c, 0, 2, a}
+#define P(c) {c, 0, 2, 0}
+#define Q(c) {c, 0, 4, 0}
+#define LT "\xe2\x86\x90"
+#define DN "\xe2\x86\x93"
+#define UP "\xe2\x86\x91"
+#define RT "\xe2\x86\x92"
+#define BKSP "\xe2\x8c\xab"
+#define DIGITS {P('1'),P('2'),P('3'),P('4'),P('5'),P('6'),P('7'),P('8'),P('9'),P('0')}
+#define TBOTTOM(name) {{K_KBD,"Phone",2,0},{K_SYM,name,2,0},L(',','<'),L('/','?'),{' ',"space",5,0},L('-','_'),L('.','>'),{K_ENT,"Enter",3,0}}
+#define EXTRAS {{K_ESC,"Esc",2,0},{K_TAB,"Tab",2,0},{K_STAB,"S-Tab",2,0},{K_CTRL,"Ctrl",2,0},{K_LT,LT,2,0},{K_DN,DN,2,0},{K_UP,UP,2,0},{K_RT,RT,2,0},{K_HIDE,"Hide",2,0}}
+#define PUNCT(name) {{K_SYM2,name,4,0},Q('.'),Q(','),Q('?'),Q('!'),Q('\''),{K_BS,BKSP,4,0}}
+#define PBOTTOM(name) {{K_SYM,name,4,0},{K_KBD,"Term",3,0},{' ',"space",9,0},{K_ENT,"return",4,0}}
+static struct key lay[5][MAXR][MAXK] = {
+  /* 0, 1: terminal letters and symbols */
+  {{{K_ESC,"Esc",2,0},{K_TAB,"Tab",2,0},{K_STAB,"S-Tab",2,0},{K_CTRL,"Ctrl",2,0},{K_ALT,"Alt",2,0},{K_LT,LT,2,0},{K_DN,DN,2,0},{K_UP,UP,2,0},{K_RT,RT,2,0},{K_HIDE,"Hide",2,0}},
+   DIGITS,
+   {L('q','!'),L('w','@'),L('e','#'),L('r','$'),L('t','%'),L('y','^'),L('u','&'),L('i','*'),L('o','('),L('p',')')},
+   {{K_PAD,"",1,0},L('a','_'),L('s','='),L('d','+'),L('f','['),L('g',']'),L('h','{'),L('j','}'),L('k','\\'),L('l','|'),{K_PAD,"",1,0}},
+   {{K_SHIFT,"Shift",3,0},L('z','~'),L('x','`'),L('c','\''),L('v','"'),L('b',':'),L('n',';'),L('m','?'),{K_BS,"Bksp",3,0}},
+   TBOTTOM("123")},
+  {{{K_ESC,"Esc",2,0},{K_TAB,"Tab",2,0},{K_CTRL,"Ctrl",2,0},{K_ALT,"Alt",2,0},{K_HOME,"Home",2,0},{K_END,"End",2,0},{K_PGUP,"PgUp",2,0},{K_PGDN,"PgDn",2,0},{K_DEL,"Del",2,0},{K_HIDE,"Hide",2,0}},
+   DIGITS,
+   {P('!'),P('@'),P('#'),P('$'),P('%'),P('^'),P('&'),P('*'),P('('),P(')')},
+   {P('_'),P('='),P('+'),P('['),P(']'),P('{'),P('}'),P('\\'),P('|'),P('~')},
+   {P('`'),P('\''),P('"'),P(':'),P(';'),P('?'),P('<'),P('>'),{K_BS,"Bksp",3,0}},
+   TBOTTOM("abc")},
+  /* 2, 3, 4: phone letters, numbers and symbols; row 0 is the extra row */
+  {EXTRAS,
+   {P('q'),P('w'),P('e'),P('r'),P('t'),P('y'),P('u'),P('i'),P('o'),P('p')},
+   {{K_PAD,"",1,0},P('a'),P('s'),P('d'),P('f'),P('g'),P('h'),P('j'),P('k'),P('l'),{K_PAD,"",1,0}},
+   {{K_SHIFT,"\xe2\x87\xa7",3,0},P('z'),P('x'),P('c'),P('v'),P('b'),P('n'),P('m'),{K_BS,BKSP,3,0}},
+   PBOTTOM("123")},
+  {EXTRAS, DIGITS,
+   {P('-'),P('/'),P(':'),P(';'),P('('),P(')'),P('$'),P('&'),P('@'),P('"')},
+   PUNCT("#+="), PBOTTOM("ABC")},
+  {EXTRAS,
+   {P('['),P(']'),P('{'),P('}'),P('#'),P('%'),P('^'),P('*'),P('+'),P('=')},
+   {P('_'),P('\\'),P('|'),P('~'),P('<'),P('>'),P('`'),P(0x20ac),P(0xa3),P(0x2022)},
+   PUNCT("123"), PBOTTOM("ABC")}};
+#define LONG_MS 500
+#define REP_MS 400
+#define SPACE_STEP 40
+struct touch { int x, y, down, text, moved, done, sp, gen, big; struct key *k; int kx, ky, kw, px, py, pw; long t; };
+static struct touch T[10];
+static int gen; static long shift_t; /* gen changes when the whole keyboard is redrawn */
+static int ischar(struct key *k) { return k->c > K_PAD; }
+static int repeats(struct key *k) { return k->c == K_BS || k->c == K_DEL || (k->c >= K_UP && k->c <= K_RT); }
+static int nrow(void) { return kbmode ? 6 : 5; }
+static int first(void) { return !kbmode && !extras; } /* the phone extra row is row 0 */
+static int rh(int r) { return kbmode ? 130 : r ? 150 : 96; }
+static int kbh(void) { int h = kbmode ? 0 : 30; for (int r = first(); r < nrow(); r++) h += rh(r); return h; }
+static int rowy(int r) { int y = KBY; for (int i = first(); i < r; i++) y += rh(i); return y; }
+static int lyr(void) { return kbmode ? (sym ? 1 : 0) : 2 + (sym > 2 ? 0 : sym); }
+static struct key *K(int r, int i) { return &lay[lyr()][r][i]; }
+static int rowlen(int r, int *tot) { int n = 0; *tot = 0; for (; n < MAXK && K(r, n)->w; n++) *tot += K(r, n)->w; return n; }
+static int rowat(int ty) { if (ty < KBY || ty >= H) return -1; for (int r = first(); r < nrow() - 1; r++) if (ty < rowy(r) + rh(r)) return r; return nrow() - 1; }
+static struct key *hit(int tx, int ty, int *kx, int *ky, int *kw) {
+  int r = rowat(ty); if (r < 0) return 0;
+  int tot, n = rowlen(r, &tot), acc = 0;
+  for (int i = 0; i < n; i++) {
+    struct key *k = K(r, i); int a = W * acc / tot; acc += k->w; int b = W * acc / tot;
+    if (tx >= b && i < n - 1) continue;
+    if (k->c == K_PAD) { /* edge padding belongs to its neighbour */
+      if (i) { k--; b = a; a = W * (acc - 1 - k->w) / tot; } else { k++; a = b; b = W * (acc + k->w) / tot; } }
+    *kx = a; *ky = rowy(r); *kw = b - a; return k;
+  }
+  return 0;
+}
+static void rrectr(int x, int y, int w, int h, int R, int r, int g, int b) {
+  if (R > h / 2) R = h / 2; if (R > w / 2) R = w / 2;
+  for (int j = 0; j < h; j++) { int d = j < R ? R - j : j >= h - R ? j - (h - R) + 1 : 0, i = 0;
+    while (d && i < R && (R - i) * (R - i) + d * d > R * R) i++;
+    rect(x + i, y + j, w - 2 * i, 1, r, g, b); }
+}
+static void rrect(int x, int y, int w, int h, int r, int g, int b) { rrectr(x, y, w, h, 12, r, g, b); }
+static void label(const uint32_t *cp, int n, int cx, int cy, int size, int fr, int fg, int fb_, int r, int g, int b) {
+  for (int i = 0; i < nface; i++) FT_Set_Pixel_Sizes(face[i], 0, size);
+  int adv_ = face[0]->size->metrics.max_advance >> 6, bl = (int)((face[0]->size->metrics.ascender + face[0]->size->metrics.descender) >> 6) / 2;
+  for (int i = 0; i < n; i++) glyph(cp[i], cx - n * adv_ / 2 + i * adv_, cy, adv_, bl, fr, fg, fb_, r, g, b);
+  for (int i = 0; i < nface; i++) FT_Set_Pixel_Sizes(face[i], 0, 29);
+}
+static long offt; /* when Power off was first tapped, 0 if not armed */
+static int plugged(void);
+static int haspin(void) { struct stat t; return !(stat(PIN_FILE, &t) && errno == ENOENT); } /* unreadable counts as set: fail closed */
+#define KBG(ph) (ph) ? 34 : 20, (ph) ? 33 : 20, (ph) ? 31 : 19
+static void drawkey(struct key *k, int x, int y, int w, int h, int down) {
+  int ph = !kbmode; rect(x, y, w, h, KBG(ph)); if (k->c == K_PAD) return;
+  int lit = (k->c == K_SHIFT && shift) || (k->c == K_CTRL && ctrl) || (k->c == K_ALT && alt), r, g, b, fr = 240, fg = 238, fb_ = 230;
+  if (ph) { if (lit) { r = 234; g = 230; b = 222; fr = fg = fb_ = 30; } else if (down) { r = ACR; g = ACG; b = ACB; } else if (ischar(k)) { r = 92; g = 90; b = 86; } else { r = 58; g = 57; b = 54; } }
+  else { int act = down || lit; r = act ? ACR : ischar(k) ? 58 : 38; g = act ? ACG : ischar(k) ? 57 : 37; b = act ? ACB : ischar(k) ? 54 : 35; }
+  if (ph) rrectr(x + 6, y + 8, w - 12, h - 16, 14, r, g, b); else rrect(x + 4, y + 5, w - 8, h - 10, r, g, b);
+  uint32_t cp[16]; int n;
+  if (k->l) { const char *s = k->l; if (k->c == K_SHIFT && shift == 2) s = ph ? "\xe2\x87\xaa" : "CAPS"; n = utf8(s, cp, 16); }
+  else { cp[0] = k->c; if (shift && k->c >= 'a' && k->c <= 'z') cp[0] -= 32; n = 1; }
+  if (ph) utext32(cp, n, x + w / 2, y + h / 2, n == 1 ? 48 : 32, fr, fg, fb_, r, g, b, 0);
+  else label(cp, n, x + w / 2, y + h / 2 + (k->alt ? 10 : 0), n == 1 ? 46 : 28, fr, fg, fb_, r, g, b);
+  if (!ph && k->alt) { uint32_t a = k->alt; label(&a, 1, x + w - 22, y + 28, 26, 165, 160, 150, r, g, b); }
+}
+static void drawrow(int r, int x0_, int x1_) {
+  int tot, n = rowlen(r, &tot), acc = 0, y = rowy(r);
+  for (int i = 0; i < n; i++) { int a = W * acc / tot; acc += K(r, i)->w; int b = W * acc / tot; if (b > x0_ && a < x1_) drawkey(K(r, i), a, y, b - a, rh(r), 0); }
+}
+static void drawkb(void) {
+  gen++; dirty = 1; if (hidden || ui || page != PG_APP || cs) return;
+  rect(0, KBY, W, H - KBY, KBG(!kbmode));
+  for (int r = first(); r < nrow(); r++) drawrow(r, 0, W);
+}
+/* Put back what a key popup covered: keys, and terminal cells when it reached above the keyboard. */
+static void kbarea(int x0_, int x1_, int y0, int y1) {
+  if (vshow && y0 < TOPY + VH) y0 = TOPY + VH;
+  if (y0 < KBY && y0 < y1) { int ye = y1 < KBY ? y1 : KBY; rect(x0_, y0, x1_ - x0_, ye - y0, 20, 20, 19);
+    int r0 = (y0 - TOPY) / CH, r1 = (ye - TOPY + CH - 1) / CH; if (r0 < 0) r0 = 0; if (r1 > ROWS) r1 = ROWS;
+    for (int r = r0; r < r1; r++) for (int c = 0; c < COLS; c++) cell(r, c); }
+  for (int r = first(); r < nrow(); r++) { int y = rowy(r); if (y + rh(r) > y0 && y < y1) drawrow(r, x0_, x1_); }
+}
+/* The enlarged key is drawn above the key, over the row above or the bottom of the terminal. */
+static void popup(struct touch *t, int c) {
+  if (ui || page != PG_APP || cs) return;
+  if (c >= 'a' && c <= 'z' && shift) c -= 32;
+  int kh = rh(rowat(t->ky)), w = kbmode ? 124 : t->kw + 36, h = kbmode ? kh - 4 : kh + 10, x = t->kx + t->kw / 2 - w / 2, y = t->ky - h;
+  if (x < 0) x = 0; if (x + w > W) x = W - w;
+  uint32_t cp = c; rrectr(x, y, w, h, kbmode ? 12 : 18, ACR, ACG, ACB);
+  if (kbmode) label(&cp, 1, x + w / 2, y + h / 2, 64, 255, 255, 255, ACR, ACG, ACB); else utext32(&cp, 1, x + w / 2, y + h / 2, 80, 255, 255, 255, ACR, ACG, ACB, 0);
+  t->big = 1; t->px = x; t->py = y; t->pw = w; dirty = 1;
+}
+static void unpop(struct touch *t) {
+  if (t->gen != gen || !t->k || hidden || ui || page != PG_APP || cs) { t->big = 0; return; }
+  drawkey(t->k, t->kx, t->ky, t->kw, rh(rowat(t->ky)), 0); dirty = 1;
+  if (!t->big) return;
+  t->big = 0; kbarea(t->px, t->px + t->pw, t->py, t->ky);
+}
+static void status(int force), redraw(void), saveui(void);
+static void vheat(int hot), vblock(void), vallow(void), vend(void), vredraw(void);
+static void relayout(int h) {
+  hidden = h; KBY = h ? H : H - kbh(); ROWS = (KBY - TOPY) / CH;
+  struct winsize ws = {.ws_row = ROWS, .ws_col = COLS, .ws_xpixel = W, .ws_ypixel = KBY};
+  vshow = 0; vterm_set_size(vt, ROWS, COLS); ioctl(pty_fd, TIOCSWINSZ, &ws); redraw();
+}
+/* ---- settings, status line, sleep and PIN lock ---- */
+static int rdint(const char *f, int def) { char b[32]; int d = open(f, O_RDONLY | O_CLOEXEC), n; if (d < 0) return def; n = read(d, b, 31); close(d); if (n <= 0) return def; b[n] = 0; return atoi(b); }
+static int rdstr(const char *f, char *b, int z) { int d = open(f, O_RDONLY | O_CLOEXEC), n = -1; b[0] = 0; if (d < 0) return -1; n = read(d, b, z - 1); close(d); if (n < 0) n = 0; b[n] = 0; b[strcspn(b, "\n")] = 0; return n; }
+static int wrfile(const char *f, const char *t) { /* atomic, root-only */
+  char n[128]; snprintf(n, 128, "%s.new", f); int d = open(n, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600), l = strlen(t); if (d < 0) return -1;
+  int ok = write(d, t, l) == l && !fsync(d); close(d); if (!ok) { unlink(n); return -1; } return rename(n, f); }
+static int plugged(void) { char b[24]; return rdstr("/sys/class/power_supply/battery/status", b, 24) > 0 && strcmp(b, "Discharging"); } /* usb/online stays 0 on a PC port */
+static void saveui(void) { char b[48]; snprintf(b, 48, "%d %d %d %d %d\n", bright, sleepi, kbmode, extras, vol); wrfile(UI_FILE, b); }
+static void loadui(void) { char b[48]; int x, y, k, e, q; int n = rdstr(UI_FILE, b, 48) > 0 ? sscanf(b, "%d %d %d %d %d", &x, &y, &k, &e, &q) : 0;
+  if (n >= 2) { if (x >= 10 && x <= 255) bright = x; if (y >= 0 && y < 5) sleepi = y; }
+  if (n >= 4 && (k == 0 || k == 1) && (e == 0 || e == 1)) { kbmode = k; extras = e; }
+  if (n == 5 && q >= 0 && q <= 15) vol = q; }
+static void text(const char *t, int x, int y, int r, int g, int b) { for (; *t; t++, x += CW) glyph((uint8_t)*t, x, y, CW, base, r, g, b, 38, 37, 35); }
+static int ncpu = -1, cpuz[24]; static char stold[96];
+static void homeclock(void), drawitem(int i, int down);
+static int lastmin = -1;
+static void status(int force) {
+  if (ui == 6) return;
+  char p[80], t[96], bs[24], w[16];
+  if (ncpu < 0) { ncpu = 0; for (int i = 0; i < 64 && ncpu < 24; i++) { snprintf(p, 80, "/sys/class/thermal/thermal_zone%d/type", i); if (rdstr(p, t, 40) > 0 && !strncmp(t, "cpu", 3) && strstr(t, "-usr")) cpuz[ncpu++] = i; } }
+  int hot = -1; for (int i = 0; i < ncpu; i++) { snprintf(p, 80, "/sys/class/thermal/thermal_zone%d/temp", cpuz[i]); int q = rdint(p, -1) / 1000; if (q > hot) hot = q; }
+  vheat(hot);
+  int cap = rdint("/sys/class/power_supply/battery/capacity", -1), bt = rdint("/sys/class/power_supply/battery/temp", -10000) / 10;
+  rdstr("/sys/class/power_supply/battery/status", bs, 24); rdstr("/sys/class/net/wlan0/operstate", w, 16);
+  int chg = !strcmp(bs, "Charging") || !strcmp(bs, "Full"), wifi = !strcmp(w, "up");
+  char c1[16] = "--", c2[16] = "--", c3[16] = "--"; if (cap >= 0) snprintf(c1, 16, "%d%%%s", cap, chg ? "+" : ""); if (bt > -100) snprintf(c2, 16, "%dC", bt); if (hot >= 0) snprintf(c3, 16, "%dC", hot);
+  snprintf(t, 96, "%s%s  batt %s  cpu %s  wifi %s", cs == 2 ? (pmuted ? "muted  " : "MIC ON  ") : "", c1, c2, c3, wifi ? "on" : "off");
+  if (!ui && page == PG_HOME) { time_t tt = time(0); struct tm tm; localtime_r(&tt, &tm); if (force || tm.tm_min != lastmin) homeclock(); }
+  if (volshow && !force) return; /* the volume bar has the line for a moment */
+  if (!force && !strcmp(t, stold)) return;
+  int wch = strcmp(t, stold) && !force; strcpy(stold, t); rect(0, 0, W, TOPY - 6, 38, 37, 35);
+  int bad = (cap >= 0 && cap <= 15 && !chg) || hot >= 70 || bt >= 45;
+  text(t, W - 14 - (int)strlen(t) * CW, 11, bad ? 240 : 200, bad ? 100 : 196, bad ? 100 : 186); if (!ui && !cs && page != PG_HOME) text("< Home", 14, 11, ACR2, ACG2, ACB2);
+  if (wch && !ui) drawitem(page == PG_HOME ? A_WIFI : S_WIFI, 0);
+  dirty = 1;
+}
+static char pin[9], pin1[9], msg[48]; static int pinl, fails; static long until; /* until: end of the wrong-PIN delay */
+static void wipe(void) { explicit_bzero(pin, sizeof pin); pinl = 0; }
+static void ctext(const char *t, int y, int size, int r, int g, int b) { uint32_t cp[48]; int n = 0; while (t[n] && n < 48) { cp[n] = (uint8_t)t[n]; n++; } label(cp, n, W / 2, y, size, r, g, b, 20, 20, 19); }
+static void padkey(int i, const char *l) { uint32_t cp[8]; int n = 0, x = 60 + i % 3 * 330, y = 800 + i / 3 * 240; if (!*l) return; rrect(x, y, 300, 210, 58, 57, 54); while (l[n]) { cp[n] = (uint8_t)l[n]; n++; } label(cp, n, x + 150, y + 105, n == 1 ? 72 : 40, 240, 238, 230, 58, 57, 54); }
+static void drawcall(int full);
+static void drawpin(void) {
+  if (cs && ui == 1) { drawcall(1); return; } /* a call covers the lock screen; the PIN pad is not usable meanwhile */
+  static const char *title[] = {"", "AltOS is locked", "Enter current PIN", "New PIN, 4 to 8 digits", "Enter it again", "PIN to remove lock"};
+  static const char *d[] = {"1","2","3","4","5","6","7","8","9","","0","Del","","OK",""};
+  rect(0, 0, W, H, 20, 20, 19); status(1); ctext(title[ui], 360, 48, 234, 230, 222); ctext(msg, 480, 32, ACR2, ACG2, ACB2);
+  for (int i = 0; i < pinl; i++) rrect(W / 2 - pinl * 30 + i * 60 + 16, 590, 28, 28, ACR, ACG, ACB);
+  for (int i = 0; i < 15; i++) padkey(i, i == 9 && ui != 1 ? "Cancel" : d[i]);
+  dirty = 1;
+}
+static void dropt(void) { for (int i = 0; i < 10; i++) { T[i].k = 0; T[i].text = 0; T[i].done = 1; } gen++; pgen++; }
+static void pinscreen(int m) { vblock(); ui = m; offt = 0; wipe(); dropt(); shift = ctrl = alt = 0; drawpin(); }
+static void leave(void) { wipe(); explicit_bzero(pin1, sizeof pin1); msg[0] = 0; dropt(); ui = 0; sym = 0; redraw(); vallow(); }
+static void lock(void) { if (!haspin()) return; explicit_bzero(pin1, sizeof pin1); msg[0] = 0; pinscreen(1); }
+static int same(const char *a, const char *b) { size_t n = strlen(a), x = n ^ strlen(b); for (size_t i = 0; i < n && b[i]; i++) x |= (unsigned char)(a[i] ^ b[i]); return !x; }
+static int checkpin(void) { char h[160]; if (rdstr(PIN_FILE, h, 160) < 20 || strncmp(h, "$6$", 3)) return 0; char *c = crypt(pin, h); return c && same(c, h); }
+static int storepin(void) {
+  static const char a[] = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"; unsigned char r[16]; char s[64], h[160];
+  if (getrandom(r, 16, 0) != 16) return -1;
+  int n = snprintf(s, 64, "$6$rounds=%d$", PIN_ROUNDS); for (int i = 0; i < 16; i++) s[n++] = a[r[i] & 63]; s[n] = 0;
+  char *c = crypt(pin, s); if (!c || strncmp(c, "$6$", 3) || strlen(c) > 150) return -1; snprintf(h, 160, "%s\n", c); return wrfile(PIN_FILE, h); }
+static void penalty(void) { int d = fails < 5 ? 0 : fails < 8 ? 30 : fails < 12 ? 300 : 1800; until = d ? now() + d * 1000L : 0; }
+static void setfails(int n) { char b[16]; fails = n; snprintf(b, 16, "%d\n", n); wrfile(FAIL_FILE, b); penalty(); }
+static void pinok(void) {
+  if (now() < until) { snprintf(msg, 48, "Too many tries. Wait %ld s", (until - now()) / 1000 + 1); wipe(); drawpin(); return; }
+  if (pinl < 4) { strcpy(msg, "At least 4 digits"); wipe(); drawpin(); return; }
+  if (ui == 1 || ui == 2 || ui == 5) {
+    setfails(fails + 1); /* counted before checking, so pulling the power cannot dodge it */
+    if (!checkpin()) { wipe(); if (until) snprintf(msg, 48, "Wrong PIN. Wait %ld s", (until - now()) / 1000 + 1); else strcpy(msg, "Wrong PIN"); drawpin(); return; }
+    setfails(0); msg[0] = 0;
+    if (ui == 1) leave(); else if (ui == 2) pinscreen(3); else if (unlink(PIN_FILE)) { strcpy(msg, "Could not remove it"); wipe(); drawpin(); } else leave();
+  } else if (ui == 3) { memcpy(pin1, pin, sizeof pin); msg[0] = 0; pinscreen(4); }
+  else if (ui == 4) {
+    if (!same(pin, pin1)) { explicit_bzero(pin1, sizeof pin1); strcpy(msg, "They did not match. Try again"); pinscreen(3); return; }
+    if (storepin()) { strcpy(msg, "Could not save the PIN"); pinscreen(3); return; }
+    setfails(0); leave();
+  }
+}
+static void pintap(int x, int y) {
+  if (ui == 6) return; /* shutting down */
+  int c = (x - 60) / 330, r = (y - 800) / 240; if (x < 60 || y < 800 || c > 2 || r > 4 || (x - 60) % 330 >= 300 || (y - 800) % 240 >= 210) return;
+  int i = r * 3 + c; if (i == 13) { pinok(); return; }
+  if (i == 9 && ui != 1) { leave(); return; }
+  if (i == 11) { if (pinl) pin[--pinl] = 0; } else if (i <= 8 || i == 10) { if (pinl < 8) { pin[pinl++] = i == 10 ? '0' : '1' + i; pin[pinl] = 0; } } else return;
+  drawpin();
+}
+static void setpower(int o) {
+  if (ui == 6) return;
+  last_in = now(); if (o == on) return;
+  if (!o) vblock();
+  offt = 0; on = o; if (on) { cblank = 0; if (cs && (ui == 0 || ui == 1)) drawcall(1); /* never a stale screen under a call */ ioctl(fbd, FBIOBLANK, FB_BLANK_UNBLANK); status(1); dirty = 1; ioctl(fbd, FBIOPAN_DISPLAY, &v); light(bright); if (!ui) vredraw(); vallow(); }
+  else { light(0); if (ui != 1) { if (haspin()) lock(); else if (ui) leave(); else dropt(); } else { wipe(); drawpin(); } ioctl(fbd, FBIOPAN_DISPLAY, &v); ioctl(fbd, FBIOBLANK, FB_BLANK_POWERDOWN); }
+}
+static int idle(void) { /* sleep timer; returns the longest the poll may wait */
+  if (!on || !sleeps[sleepi]) return 5000;
+  for (int i = 0; i < 10; i++) if (T[i].down) { last_in = now(); break; }
+  if (cs == 1) last_in = now(); /* stays on while a call rings in */
+  long left = last_in + sleeps[sleepi] * 1000L - now(); static int dimmed;
+  if (left <= 0) { dimmed = 0; setpower(0); return 5000; }
+  if (left <= 8000) { if (!dimmed) { light(bright < 20 ? bright : bright / 4 > 10 ? bright / 4 : 10); dimmed = 1; } } else if (dimmed) { light(bright); dimmed = 0; }
+  long w = left > 8000 ? left - 8000 : left; return w < 5000 ? (w < 20 ? 20 : (int)w) : 5000;
+}
+static void vsend(uint32_t type, uint32_t a) { struct vmsg m = {VMAGIC, type, a, vepoch}; if (vsock >= 0) send(vsock, &m, sizeof m, MSG_DONTWAIT | MSG_NOSIGNAL); }
+static void vredraw(void) { if (ui || !on || page != PG_APP || cs) return; rect(0, TOPY - 6, W, VH + 12, 20, 20, 19); status(1); VTermRect r = {0, ROWS, 0, COLS}; vterm_screen_flush_damage(vs); damage(r, 0); }
+static void vhide(void) { if (vshow) { vshow = 0; vredraw(); } }
+static void vdrain(void) { char b[64]; for (int i = 0; i < 256 && vsock >= 0 && recv(vsock, b, sizeof b, MSG_DONTWAIT | MSG_TRUNC) > 0; i++); }
+/* Called whenever the picture must vanish (lock, screen off, power off). Old frames carry an old epoch and are dropped. */
+static void vblock(void) { if (vsock < 0) return; vshow = 0; vepoch++; vsend(V_PAUSE, 0); vdrain(); }
+static void vallow(void) { if (vmay()) vsend(V_EPOCH, 0); }
+static void vend(void) {
+  if (vsock < 0) return;
+  vsend(V_STOP, 0); close(vsock); vsock = -1; vepoch++; if (vmem) munmap(vmem, VFRAME * VSLOTS); vmem = 0;
+  if (vpid > 0) { kill(-vpid, SIGTERM); for (int i = 0; i < 10 && waitpid(vpid, 0, WNOHANG) == 0; i++) usleep(20000); if (waitpid(vpid, 0, WNOHANG) == 0) { kill(-vpid, SIGKILL); waitpid(vpid, 0, 0); } }
+  vpid = 0; vhide(); if (!ui && page == PG_HOME) drawitem(A_TUBE, 0);
+}
+/* Make the channel. Returns the player's two descriptors; both sides are close-on-exec and the memory cannot be resized. */
+static int vopen(int *psock, int *pmem) {
+  int sv[2]; if (vsock >= 0 || socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, sv)) return -1;
+  int m = memfd_create("altos-video", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+  if (m < 0 || ftruncate(m, VFRAME * VSLOTS) || fcntl(m, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL)) { close(sv[0]); close(sv[1]); if (m >= 0) close(m); return -1; }
+  vmem = mmap(0, VFRAME * VSLOTS, PROT_READ, MAP_SHARED, m, 0);
+  if (vmem == MAP_FAILED) { vmem = 0; close(sv[0]); close(sv[1]); close(m); return -1; }
+  vsock = sv[0]; *psock = sv[1]; *pmem = m; vepoch++; vrate = 0; vsec = 0; vhot = 0; return 0;
+}
+static void vstart(void) {
+  int s, m; if (vopen(&s, &m)) return;
+  pid_t p = fork();
+  if (!p) { /* only 0-4 survive: std streams, the socket, the memory */
+    setpgid(0, 0); int n = open("/dev/null", O_RDWR); s = fcntl(s, F_DUPFD, 20); m = fcntl(m, F_DUPFD, 20);
+    dup2(n, 0); dup2(n, 1); dup2(n, 2); dup2(s, 3); dup2(m, 4); for (int i = 5; i < 1024; i++) close(i);
+    fcntl(3, F_SETFD, 0); fcntl(4, F_SETFD, 0); signal(SIGPIPE, SIG_DFL); execl(VIDEO_CMD, "altos-video", (char *)0); _exit(127); }
+  close(s); close(m); if (p < 0) { vend(); return; } setpgid(p, p); vpid = p; vsend(V_VOLUME, vol * 100 / 15); vallow();
+}
+static void vframe(uint32_t slot) {
+  const uint32_t *f = (const uint32_t *)(vmem + VFRAME * slot); uint32_t al = v.transp.length ? 255u << v.transp.offset : 0;
+  for (int y = 0; y < VH; y++) { uint32_t *d = (uint32_t *)(fb + (size_t)(TOPY + y) * ST); const uint32_t *q = f + (size_t)y * VW; for (int x = 0; x < VW && x < W; x++) d[x] = (q[x] & 0xffffff) | al; }
+  rect(W - 84, TOPY, 84, 60, 20, 20, 19); text("X", W - 52, TOPY + 10, 240, 238, 230); dirty = 1;
+}
+static void vread(void) { /* bounded work per call; any message that is not exactly right ends the player */
+  struct vmsg m; int drawn = 0;
+  for (int i = 0; i < 8 && vsock >= 0; i++) {
+    ssize_t n = recv(vsock, &m, sizeof m, MSG_DONTWAIT | MSG_TRUNC);
+    if (n < 0) { if (errno != EAGAIN && errno != EINTR) vend(); return; }
+    if (n != sizeof m || m.magic != VMAGIC) { vend(); return; }
+    long t = now() / 1000; if (t != vsec) { vsec = t; vrate = 0; } if (++vrate > 240) { vend(); return; }
+    if (m.type == V_HIDE) vhide();
+    else if (m.type == V_FRAME) { if (m.a >= VSLOTS) { vend(); return; }
+      if (vmay() && m.epoch == vepoch && !vhot && !drawn) { if (!vshow) { vshow = 1; } vframe(m.a); drawn = 1; }
+      vsend(V_RELEASE, m.a); }
+    else { vend(); return; }
+  }
+}
+static int vhit(int x, int y) { (void)x; return vshow && y >= TOPY && y < TOPY + VH && y < KBY; }
+/* Volume buttons: work whenever the screen is on, locked or not (like any phone); the bar is drawn only when unlocked. */
+static void volbar(void) {
+  rect(0, 0, W, TOPY - 6, 38, 37, 35); text("Volume", 14, 11, 200, 196, 186);
+  for (int i = 0; i < 15; i++) rect(180 + i * 44, 18, 36, 22, i < vol ? ACR : 70, i < vol ? ACG : 68, i < vol ? ACB : 64);
+  char b[16]; snprintf(b, 16, vol ? "%d/15" : "muted", vol); text(b, 180 + 15 * 44 + 16, 11, 200, 196, 186); dirty = 1;
+}
+static void phsend(const char *m);
+static void volkey(int up) {
+  if (ui == 6 || !on) return;
+  if (cs == 1) { phsend("SILENCE"); last_in = now(); return; } /* a call ringing in: the buttons silence it */
+  int n = vol + (up ? 1 : -1); if (n < 0) n = 0; if (n > 15) n = 15;
+  if (n != vol) { vol = n; saveui(); vsend(V_VOLUME, vol * 100 / 15); }
+  last_in = now(); if (!ui) { volshow = now() + 1500; volbar(); }
+}
+static void voltick(void) { if (volshow && now() > volshow) { volshow = 0; if (!ui && on) status(1); } }
+static void vheat(int hot) { if (vsock < 0) return; if (hot >= 57 && !vhot) { vhot = 1; vsend(V_PAUSE, 0); } else if (hot >= 0 && hot < 47) vhot = 0; }
+static void poweroff_tap(void) { /* two separate taps, 0.4 to 4 s apart */
+  long d = now() - offt; if (offt && d < 400) return;
+  if (!offt || d > 4000) { offt = now(); drawitem(page == PG_HOME ? A_OFF : S_OFF, 0); return; }
+  offt = 0; saveui(); dropt(); vblock(); vend(); ui = 6; rect(0, 0, W, H, 20, 20, 19); ctext("Powering off...", H / 2, 48, 234, 230, 222); dirty = 1; v.yoffset = 0; ioctl(fbd, FBIOPAN_DISPLAY, &v); POWEROFF();
+}
+static void offtick(void) { if (offt && now() - offt > 4000) { offt = 0; if (!ui) drawitem(page == PG_HOME ? A_OFF : S_OFF, 0); } }
+__attribute__((unused)) static void spawn(const char *cmd) { /* run a command that outlives nothing of ours: no shared descriptors, no zombie */
+  pid_t p = fork(); if (p < 0) return; if (p) { waitpid(p, 0, 0); return; }
+  if (fork()) _exit(0);
+  setsid(); int n = open("/dev/null", O_RDWR); if (n >= 0) { dup2(n, 0); dup2(n, 1); dup2(n, 2); } for (int i = 3; i < 256; i++) close(i);
+  signal(SIGPIPE, SIG_DFL); execl("/bin/sh", "sh", "-c", cmd, (char *)0); _exit(127);
+}
+/* ---- home screen and settings. Drawn and handled only while unlocked (ui == 0); every action happens on release. ---- */
+#define WIFI_CMD "exec tmux new-window -S -n wifi 'wifi-connect; echo; echo Done. Tap Home at the top left.; read x'"
+static const char *tname[] = {"Claude", "Phone", "Texts", "YouTube", "Terminal", "Wi-Fi", "Settings"};
+static int box(int pg, int i, int *x, int *y, int *w, int *h) {
+  if (pg == PG_HOME) { if (i < NT) { *x = 60 + i % 2 * 500; *y = 590 + i / 2 * 305; *w = 460; *h = 280; }
+    else { *x = 60 + (i - NT) * 500; *y = 1880; *w = 460; *h = 160; } return i >= 0 && i < A_N; }
+  if (pg == PG_PHONE) {
+    if (i < 12) { *x = 90 + i % 3 * 310; *y = 790 + i / 3 * 230; *w = 280; *h = 200; return 1; }
+    if (i == P_DEL) { *x = W - 200; *y = 180; *w = 160; *h = 120; return 1; }
+    if (i == P_CALL) { *x = W / 2 - 220; *y = 1760; *w = 440; *h = 170; return 1; }
+    *x = 60; *y = 420 + (i - P_REC) * 115; *w = W - 120; *h = 105; return i >= P_REC && i < P_N; }
+  if (i == S_OFF) { *x = 60; *y = 1880; *w = W - 120; *h = 160; return 1; }
+  *x = 0; *y = 230 + i * 160; *w = W; *h = 160; return i >= 0 && i < S_N;
+}
+static int itemat(int x, int y) {
+  int n = page == PG_HOME ? A_N : page == PG_PHONE ? P_N : S_OFF + 1;
+  for (int i = 0; i < n; i++) { int bx, by, bw, bh; if (box(page, i, &bx, &by, &bw, &bh) && x >= bx && x < bx + bw && y >= by && y < by + bh) return i; }
+  return -1;
+}
+static int wifiup(void) { char w[16]; rdstr("/sys/class/net/wlan0/operstate", w, 16); return !strcmp(w, "up"); }
+static void homeclock(void) {
+  static const char *dn[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+  static const char *mn[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
+  if (ui || cs || page != PG_HOME) return;
+  time_t t = time(0); struct tm tm; localtime_r(&t, &tm); char a[16], b[48]; lastmin = tm.tm_min;
+  if (t < 1700000000) { strcpy(a, "--:--"); strcpy(b, "Waiting for the time"); }
+  else { snprintf(a, 16, "%02d:%02d", tm.tm_hour, tm.tm_min); snprintf(b, 48, "%s %d %s", dn[tm.tm_wday % 7], tm.tm_mday, mn[tm.tm_mon % 12]); }
+  rect(0, TOPY, W, 560 - TOPY, 20, 20, 19);
+  utext(a, W / 2, 300, 190, 240, 238, 230, 20, 20, 19, 0); utext(b, W / 2, 470, 44, 165, 160, 150, 20, 20, 19, 0); dirty = 1;
+}
+static void icon(int i, int cx, int cy, int fr, int fg, int fb_, int r, int g, int b) {
+  static const char *ic[] = {"\xe2\x9c\xbb", "\xe2\x98\x8e", "\xe2\x9c\x89", "\xe2\x96\xb6", ">_", "", "\xe2\x9a\x99"};
+  if (i != A_WIFI) { utext(ic[i], cx, cy, i == A_TERM ? 90 : 110, fr, fg, fb_, r, g, b, 0); return; }
+  for (int dy = -100; dy <= 0; dy++) for (int dx = -100; dx <= 100; dx++) { /* three arcs and a dot */
+    int d = dx * dx + dy * dy, arc = abs(dx) <= -dy && ((d >= 34 * 34 && d <= 48 * 48) || (d >= 62 * 62 && d <= 76 * 76) || (d >= 90 * 90 && d <= 100 * 100));
+    if (arc || d <= 14 * 14) rect(cx + dx, cy + 48 + dy, 1, 1, fr, fg, fb_); }
+}
+static const char *sleepname(void) { static char b[16]; int q = sleeps[sleepi]; if (!q) return "Never"; snprintf(b, 16, q < 60 ? "%d sec" : "%d min", q < 60 ? q : q / 60); return b; }
+#define SLX 460
+static void drawphitem(int i, int down);
+static void drawitem(int i, int down) {
+  int x, y, w, h; if (ui || cs || page == PG_APP || !box(page, i, &x, &y, &w, &h)) return;
+  if (page == PG_PHONE) { drawphitem(i, down); return; }
+  rect(x, y, w, h, 20, 20, 19); dirty = 1;
+  if ((page == PG_HOME && i == A_OFF) || (page == PG_SET && i == S_OFF) || (page == PG_HOME && i == A_LOCK)) { /* buttons */
+    int off = i != A_LOCK || page != PG_HOME, armed = off && offt, r = armed ? 150 : down ? 72 : 46, g = armed ? 52 : down ? 70 : 45, b = armed ? 40 : down ? 66 : 42;
+    const char *s = !off ? (haspin() ? "Lock" : "Screen off") : !armed ? "Power off" : plugged() ? "Tap again (may restart)" : "Tap again to power off";
+    rrectr(x, y, w, h, 40, r, g, b); utext(s, x + w / 2, y + h / 2, 36, off && !armed ? 240 : 234, off && !armed ? 115 : 230, off && !armed ? 120 : 222, r, g, b, 0); return; }
+  if (page == PG_HOME) {
+    int c = i == A_CLAUDE, r = c ? (down ? ACRD : ACR) : down ? 72 : 46, g = c ? (down ? ACGD : ACG) : down ? 70 : 45, b = c ? (down ? ACBD : ACB) : down ? 66 : 42;
+    int fr = c ? 250 : 234, fg = c ? 248 : 230, fb_ = c ? 255 : 222;
+    rrectr(x, y, w, h, 36, r, g, b); icon(i, x + w / 2, y + 100, fr, fg, fb_, r, g, b);
+    utext(tname[i], x + w / 2, y + 196, 40, fr, fg, fb_, r, g, b, 0);
+    char mb[24] = ""; if (i == A_PHONE && pmissed) snprintf(mb, 24, "%d missed", pmissed);
+    const char *sub = i == A_PHONE ? mb : i == A_TUBE && vsock >= 0 ? "Open" : i == A_WIFI ? (wifiup() ? "Connected" : "Not connected") : "";
+    int red = i == A_PHONE && pmissed; utext(sub, x + w / 2, y + 242, 28, red ? 240 : c ? 230 : 165, red ? 115 : c ? 220 : 160, red ? 120 : c ? 250 : 150, r, g, b, 0); return; }
+  int bg = down ? 38 : 20, cy = y + h / 2, has = haspin(); char val[32] = "";
+  rect(x, y, w, h - 1, bg, bg, bg - 1); rect(60, y + h - 1, W - 120, 1, 58, 57, 54);
+  static const char *nm[] = {"Brightness", "Screen off after", "Keyboard", "Extra keys row", 0, 0, "Remove PIN", "Wi-Fi"};
+  const char *n = i == S_LOCK ? (has ? "Lock now" : "Screen off now") : i == S_PIN ? (has ? "Change PIN" : "Set PIN") : nm[i];
+  if (i == S_SLEEP) strcpy(val, sleepname()); else if (i == S_KBD) strcpy(val, kbmode ? "Terminal" : "Phone"); else if (i == S_EXTRA) strcpy(val, extras ? "On" : "Off");
+  else if (i == S_NOPIN && !has) strcpy(val, "No PIN set"); else if (i == S_WIFI) strcpy(val, wifiup() ? "Connected  \xe2\x80\xba" : "Not connected  \xe2\x80\xba");
+  int dim = i == S_NOPIN && !has; utext(n, 60, cy, 38, dim ? 110 : 234, dim ? 108 : 230, dim ? 102 : 222, bg, bg, bg - 1, 1);
+  if (i == S_BRIGHT) { int tw = W - 80 - SLX, kx = SLX + (bright - 10) * tw / 245; rrectr(SLX, cy - 6, tw, 12, 6, 58, 57, 54); rrectr(SLX, cy - 6, kx - SLX + 6, 12, 6, ACR, ACG, ACB); rrectr(kx - 24, cy - 24, 48, 48, 24, 240, 238, 230); }
+  else utext(val, W - 60, cy, 34, 165, 160, 150, bg, bg, bg - 1, 2);
+}
+/* ---- phone: dialer page and call screens. altos-phoned does the calling; this only draws and sends commands. ---- */
+static const char *emerg[] = {"911", "112", "999", "000", "08", "110", "118", "119", "100", "101", "102", "103", "933", "988", "311", "211", "411", "611", "811", 0};
+static int isemerg(const char *n) { const char *d = n + (*n == '+'); for (int i = 0; emerg[i]; i++) if (!strcmp(d, emerg[i]) || (strlen(d) == strlen(emerg[i]) + 1 && d[0] == '1' && !strcmp(d + 1, emerg[i]))) return 1; return 0; }
+static int dialable(const char *n) { /* the same rule altos-phoned enforces */
+  const char *d = n + (*n == '+'); size_t l = strlen(d); if (l < 10 || l > 15) return 0;
+  for (size_t i = 0; i < l; i++) if (d[i] < '0' || d[i] > '9') return 0;
+  for (int i = 0; emerg[i]; i++) { size_t e = strlen(emerg[i]); if (l <= e + 1 && !strcmp(d + l - e, emerg[i])) return 0; }
+  return 1;
+}
+static char dnum[20], pmsg[100]; static long pmsg_t;
+static void phsend(const char *m) { if (phfd >= 0) send(phfd, m, strlen(m), MSG_DONTWAIT | MSG_NOSIGNAL); }
+struct recent { char num[24], what[24]; };
+static int recents(struct recent *r, int max) { /* the last calls from the call log, newest first */
+  char b[4096]; int d = open(CALL_LOG, O_RDONLY | O_CLOEXEC), n = 0, k = 0; if (d < 0) return 0;
+  off_t z = lseek(d, 0, SEEK_END); if (z > (off_t)sizeof b - 1) lseek(d, z - (off_t)(sizeof b - 1), SEEK_SET); else lseek(d, 0, SEEK_SET);
+  n = read(d, b, sizeof b - 1); close(d); if (n <= 0) return 0; b[n] = 0;
+  for (char *e = b + n; e > b && k < max;) {
+    char *l = e - 1; while (l > b && l[-1] != '\n') l--; char line[160]; int ll = e - l; if (ll > 159) ll = 159; memcpy(line, l, ll); line[ll] = 0; e = l > b ? l - 1 : b;
+    long t, sec; char dir[8], num[32]; int ans;
+    if (sscanf(line, "%ld %7s %d %ld %31s", &t, dir, &ans, &sec, num) != 5) continue;
+    int ok = 1; for (char *c = num; *c; c++) if (!((*c >= '0' && *c <= '9') || *c == '+' || *c == '*' || *c == '#')) ok = 0;
+    if (!ok || strlen(num) > 20) continue;
+    strcpy(r[k].num, num); snprintf(r[k].what, 24, !strcmp(dir, "in") ? (ans ? "Incoming" : "Missed") : "Outgoing"); k++;
+  }
+  return k;
+}
+static void drawphitem(int i, int down) {
+  int x, y, w, h; if (!box(PG_PHONE, i, &x, &y, &w, &h)) return;
+  rect(x, y, w, h, 20, 20, 19); dirty = 1;
+  if (i < 12) { static const char *k = "123456789*0#"; char l[2] = {k[i], 0}; int g = down ? 72 : 46; rrectr(x, y, w, h, 100, g, g - 1, g - 4); utext(l, x + w / 2, y + h / 2, 72, 240, 238, 230, g, g - 1, g - 4, 0); return; }
+  if (i == P_DEL) { if (dnum[0]) utext("\xe2\x8c\xab", x + w / 2, y + h / 2, 60, down ? ACR2 : 200, down ? ACG2 : 196, down ? ACB2 : 186, 20, 20, 19, 0); return; }
+  if (i == P_CALL) { int r = down ? 36 : 46, g = down ? 120 : 150, b = down ? 66 : 84; rrectr(x, y, w, h, 85, r, g, b); utext("Call", x + w / 2, y + h / 2, 48, 240, 255, 240, r, g, b, 0); return; }
+  struct recent rc[3]; int n = recents(rc, 3); if (i - P_REC >= n) return;
+  struct recent *e = &rc[i - P_REC]; int bg = down ? 38 : 20; rect(x, y, w, h, bg, bg, bg - 1);
+  int miss = !strcmp(e->what, "Missed"); utext(e->num, x + 20, y + h / 2, 40, miss ? 240 : 234, miss ? 115 : 230, miss ? 120 : 222, bg, bg, bg - 1, 1); utext(e->what, x + w - 20, y + h / 2, 30, 165, 160, 150, bg, bg, bg - 1, 2);
+}
+static void drawnumber(void) {
+  rect(0, 160, W - 210, 240, 20, 20, 19); utext(dnum[0] ? dnum : "Enter a number", (W - 210) / 2 + 20, 240, dnum[0] ? 76 : 40, dnum[0] ? 240 : 110, dnum[0] ? 238 : 108, dnum[0] ? 230 : 102, 20, 20, 19, 0);
+  if (pmsg[0]) utext(pmsg, W / 2, 350, 30, 240, 115, 120, 20, 20, 19, 0); drawphitem(P_DEL, 0); dirty = 1;
+}
+static void phact(int i) { /* a released tap on the phone page */
+  if (i < 12) { size_t l = strlen(dnum); if (l < sizeof dnum - 1) { dnum[l] = "123456789*0#"[i]; dnum[l + 1] = 0; } pmsg[0] = 0; drawphitem(i, 0); drawnumber(); return; }
+  if (i == P_DEL) { size_t l = strlen(dnum); if (l) dnum[l - 1] = 0; pmsg[0] = 0; drawnumber(); return; }
+  if (i == P_CALL) {
+    if (isemerg(dnum)) strcpy(pmsg, "AltOS can't call emergency numbers yet. Use another phone.");
+    else if (!dialable(dnum)) strcpy(pmsg, "Enter the full number, with the area code");
+    else if (phfd < 0) strcpy(pmsg, "The phone service isn't running");
+    else { char m[40]; snprintf(m, 40, "DIAL %s", dnum); phsend(m); pmsg[0] = 0; }
+    drawphitem(i, 0); drawnumber(); return;
+  }
+  struct recent rc[3]; int n = recents(rc, 3); if (i - P_REC < n) { snprintf(dnum, sizeof dnum, "%.19s", rc[i - P_REC].num); pmsg[0] = 0; }
+  drawphitem(i, 0); drawnumber();
+}
+/* call screen buttons: 0 decline, 1 answer (ringing in); 2 mute, 3 end (in a call) */
+static int cbox(int b, int *x, int *y, int *w, int *h) {
+  if (cs == 1 && (b == 0 || b == 1)) { *x = b ? 590 : 90; *y = 1650; *w = 400; *h = 220; return 1; }
+  if (cs == 2 && b == 2) { *x = 390; *y = 1300; *w = 300; *h = 200; return 1; }
+  if (cs == 2 && b == 3) { *x = 340; *y = 1650; *w = 400; *h = 220; return 1; }
+  return 0;
+}
+static int cbtn(int x, int y) { for (int b = 0; b < 4; b++) { int bx, by, bw, bh; if (cbox(b, &bx, &by, &bw, &bh) && x >= bx && x < bx + bw && y >= by && y < by + bh) return b; } return -1; }
+static void drawcbtn(int b, int down) {
+  int x, y, w, h; if (!cbox(b, &x, &y, &w, &h)) return;
+  int red = b == 0 || b == 3, grn = b == 1, mut = b == 2 && pmuted;
+  int r = red ? 170 : grn ? 46 : mut ? 234 : 46, g = red ? 50 : grn ? 150 : mut ? 230 : 45, bl = red ? 40 : grn ? 84 : mut ? 222 : 42;
+  if (down) { r = r * 3 / 4; g = g * 3 / 4; bl = bl * 3 / 4; }
+  static const char *l[] = {"Decline", "Answer", "Mute", "End"};
+  rrectr(x, y, w, h, h / 2, r, g, bl); utext(b == 2 && pmuted ? "Muted" : l[b], x + w / 2, y + h / 2, 44, mut ? 30 : 240, mut ? 30 : 240, mut ? 30 : 236, r, g, bl, 0); dirty = 1;
+}
+/* ringing in: incoming or waiting, or an incoming call the modem is still setting up (it may report that first) */
+static struct pcall *ring(void) { for (int i = 0; i < npc; i++) if (pc[i].state == 2 || pc[i].state == 7 || (pc[i].dir == 2 && (pc[i].state == 10 || pc[i].state == 4))) return &pc[i]; return 0; }
+static struct pcall *active(void) { for (int i = 0; i < npc; i++) if (pc[i].state != 2 && pc[i].state != 7) return &pc[i]; return npc ? &pc[0] : 0; }
+static void drawcall(int full) {
+  if (!cs || ui == 6) return;
+  struct pcall *c = cs == 1 ? ring() : active(); if (!c) return;
+  if (full) { rect(0, 0, W, H, 20, 20, 19); status(1); }
+  else rect(0, 360, W, 360, 20, 20, 19);
+  utext(c->num[0] && strcmp(c->num, "-") ? c->num : "Unknown number", W / 2, 460, 80, 240, 238, 230, 20, 20, 19, 0);
+  char st[40]; static const char *nm[] = {"", "Calling\xe2\x80\xa6", "Incoming call", "", "Calling\xe2\x80\xa6", "Ringing\xe2\x80\xa6", "On hold", "Call waiting", "Ending\xe2\x80\xa6", "Ended", "Calling\xe2\x80\xa6"};
+  if (c->state == 3 && c->secs >= 0) snprintf(st, 40, "%d:%02d", c->secs / 60, c->secs % 60); else snprintf(st, 40, "%s", c->state >= 0 && c->state <= 10 ? nm[c->state] : "");
+  utext(st, W / 2, 600, 44, 165, 160, 150, 20, 20, 19, 0);
+  if (ui == 1) utext("Locked", W / 2, 680, 30, 110, 108, 102, 20, 20, 19, 0);
+  if (full) for (int b = 0; b < 4; b++) drawcbtn(b, 0);
+  dirty = 1;
+}
+static void phconnect(void) { /* the call service may start after us or restart; try again every 5 s */
+  if (phfd >= 0 || now() < phnext) return; phnext = now() + 5000;
+  int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0); struct sockaddr_un a = {.sun_family = AF_UNIX}; snprintf(a.sun_path, sizeof a.sun_path, "%s", PHONE_SOCK);
+  if (s >= 0 && !connect(s, (void *)&a, sizeof a)) phfd = s; else if (s >= 0) close(s);
+}
+static void redraw(void), setpage(int p);
+static void phstate(void) { /* after a new report: switch screens when the call state changes */
+  int was = cs; cs = ring() ? 1 : npc ? 2 : 0;
+  struct pcall *a = cs == 2 ? active() : 0; if (a && a->state == 3) { if (!conn_t) conn_t = now(); } else conn_t = 0;
+  if (ui == 6) return;
+  if (!cs && was && cblank && !on) setpower(1); /* the call ended while its screen was off */
+  if (cs != was) {
+    cgen++; dropt();
+    if (cs && !was) { if (ui >= 2) { wipe(); explicit_bzero(pin1, sizeof pin1); msg[0] = 0; ui = 0; } vblock(); }
+    if (cs == 1 && !on) setpower(1); /* a call ringing in always wakes the screen, whatever state came before */
+    if (cs) { if (on) drawcall(1); } else { if (on) redraw(); if (!ui) vallow(); }
+    status(1); return;
+  }
+  if (cs && on && (ui == 0 || ui == 1)) { drawcall(0); status(0); }
+}
+static void phread(void) { /* reports from altos-phoned: "P missed muted", then "C id state dir mode secs number" per call, or "E message" */
+  char b[1100]; ssize_t n = recv(phfd, b, sizeof b - 1, MSG_DONTWAIT);
+  if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) { close(phfd); phfd = -1; npc = 0; phstate(); return; }
+  if (n < 0) return; b[n] = 0;
+  if (b[0] == 'E' && b[1] == ' ') { int k = 0; for (char *c = b + 2; *c && *c != '\n' && k < 99; c++) pmsg[k++] = *c >= 32 && *c < 127 ? *c : '?'; pmsg[k] = 0; pmsg_t = now(); if (page == PG_PHONE && !cs && !ui) drawnumber(); return; }
+  if (b[0] != 'P') return;
+  int m, mu, oldmiss = pmissed; char *l = b; if (sscanf(l, "P %d %d", &m, &mu) != 2 || m < 0 || m > 9999 || (mu != 0 && mu != 1)) return;
+  pmissed = m; pmuted = mu; npc = 0;
+  while ((l = strchr(l, '\n')) && *++l && npc < 4) {
+    struct pcall c; char num[32]; int mode;
+    if (sscanf(l, "C %d %d %d %d %d %31s", &c.id, &c.state, &c.dir, &mode, &c.secs, num) != 6 || c.id < 0 || c.id > 255 || c.state < 0 || c.state > 12 || strlen(num) > 20) continue;
+    int ok = 1; for (char *q = num; *q; q++) if (!((*q >= '0' && *q <= '9') || *q == '+' || *q == '*' || *q == '#' || *q == '-')) ok = 0;
+    if (!ok) strcpy(num, "-"); strcpy(c.num, num); if (c.secs > 360000) c.secs = 360000; pc[npc++] = c;
+  }
+  phstate();
+  if (!cs && !ui && on && page == PG_HOME && pmissed != oldmiss) drawitem(A_PHONE, 0);
+}
+/* 10 s into a connected call with no touches, the screen goes off (a cheek cannot press anything). It does not lock:
+   power brings back the call screen, and the end of the call turns it back on. */
+static void calltick(void) {
+  if (cs != 2 || !on || ui == 6 || !conn_t || now() - conn_t < 10000 || now() - last_in < 10000) return;
+  dropt(); cblank = 1; on = 0; light(0); ioctl(fbd, FBIOPAN_DISPLAY, &v); ioctl(fbd, FBIOBLANK, FB_BLANK_POWERDOWN);
+}
+static void callup(struct touch *t) { /* a released tap on the call screen */
+  int b = t->sp; if (t->gen != cgen || !cs || !on || ui == 6 || b < 0) return;
+  drawcbtn(b, 0); if (cbtn(t->x, t->y) != b) return;
+  struct pcall *c = b <= 1 ? ring() : active(); char m[24];
+  if (b == 2) { phsend(pmuted ? "MUTE off" : "MUTE on"); return; }
+  if (!c) return; snprintf(m, 24, "%s %d", b == 1 ? "ANSWER" : "END", c->id); phsend(m);
+}
+static void redraw(void) {
+  if (ui) { if (ui != 6) drawpin(); return; }
+  if (cs) { drawcall(1); return; }
+  rect(0, 0, W, H, 20, 20, 19); status(1);
+  if (page == PG_APP) { VTermRect all = {0, ROWS, 0, COLS}; vterm_screen_flush_damage(vs); damage(all, 0); drawkb(); }
+  else if (page == PG_PHONE) { for (int i = 0; i < P_N; i++) drawphitem(i, 0); drawnumber(); }
+  else { if (page == PG_SET) utext("Settings", 60, 150, 60, 240, 238, 230, 20, 20, 19, 1); for (int i = 0; i <= S_OFF; i++) drawitem(i, 0); }
+  dirty = 1;
+}
+static void setpage(int p) {
+  if (ui || cs) return;
+  if (p == PG_PHONE) { pmsg[0] = 0; phsend("SEEN"); }
+  if (p != PG_APP) vblock(); /* the picture pauses and vanishes while home or settings is up */
+  offt = 0; page = p; dropt(); shift = ctrl = alt = 0; sym = 0; redraw(); vallow();
+}
+static void bright_at(int x) { int b = 10 + (x - SLX) * 245 / (W - 80 - SLX); bright = b < 10 ? 10 : b > 255 ? 255 : b; if (on) light(bright); drawitem(S_BRIGHT, 1); }
+static void act(int i) {
+  if (page == PG_PHONE) { phact(i); return; }
+  int home = page == PG_HOME, off = home ? A_OFF : S_OFF;
+  if (i != off && offt) { offt = 0; drawitem(off, 0); }
+  if (i == off) { drawitem(i, 0); poweroff_tap(); return; }
+  if (home) switch (i) {
+    case A_CLAUDE: setpage(PG_APP); OPEN_APP("tmux select-window -t main:0 2>/dev/null || exec tmux new-window -t main:0 /usr/bin/altos-session"); return;
+    case A_TEXTS: if (vsock >= 0) vsend(V_STOP, 0); setpage(PG_APP); OPEN_TEXTS(); return; /* the picture would cover it */
+    case A_TUBE: setpage(PG_APP); if (vsock < 0) vstart(); else OPEN_APP("exec tmux select-window -t main:youtube"); return;
+    case A_TERM: setpage(PG_APP); OPEN_APP("exec tmux new-window -S -n shell 'exec bash -l'"); return;
+    case A_WIFI: setpage(PG_APP); OPEN_APP(WIFI_CMD); return;
+    case A_SET: setpage(PG_SET); return;
+    case A_PHONE: setpage(PG_PHONE); return;
+    case A_LOCK: drawitem(i, 0); setpower(0); return;
+  } else switch (i) {
+    case S_SLEEP: sleepi = (sleepi + 1) % 5; saveui(); break;
+    case S_KBD: kbmode = !kbmode; sym = 0; saveui(); relayout(hidden); return;
+    case S_EXTRA: extras = !extras; saveui(); relayout(hidden); return;
+    case S_LOCK: drawitem(i, 0); setpower(0); return;
+    case S_PIN: msg[0] = 0; pinscreen(haspin() ? 2 : 3); return;
+    case S_NOPIN: if (haspin()) { msg[0] = 0; pinscreen(5); return; } break;
+    case S_WIFI: setpage(PG_APP); OPEN_APP(WIFI_CMD); return;
+  }
+  drawitem(i, 0);
+}
+static void pgdown(struct touch *t) {
+  t->text = 3; t->done = 1; t->gen = pgen; t->sp = itemat(t->x, t->y);
+  if (t->sp < 0) return;
+  if (page == PG_SET && t->sp == S_BRIGHT) bright_at(t->x); else drawitem(t->sp, 1);
+}
+static void pgmove(struct touch *t) { if (t->gen == pgen && !ui && on && page == PG_SET && t->sp == S_BRIGHT) bright_at(t->x); }
+static void pgup(struct touch *t) {
+  int i = t->sp; if (t->gen != pgen || ui || cs || !on || page == PG_APP || i < 0) return;
+  if (page == PG_SET && i == S_BRIGHT) { saveui(); drawitem(i, 0); return; }
+  if (itemat(t->x, t->y) != i) { drawitem(i, 0); return; } /* slid off: nothing happens */
+  act(i);
+}
+static void press(struct key *k) {
+  VTermModifier m = (shift ? VTERM_MOD_SHIFT : 0) | (ctrl ? VTERM_MOD_CTRL : 0) | (alt ? VTERM_MOD_ALT : 0); VTermKey s = VTERM_KEY_NONE;
+  switch (k->c) {
+    case K_SHIFT: if (shift == 1 && now() - shift_t < 400) shift = 2; else shift = !shift; shift_t = now(); drawkb(); return;
+    case K_CTRL: ctrl = !ctrl; drawkb(); return;
+    case K_ALT: alt = !alt; drawkb(); return;
+    case K_SYM: sym = kbmode ? !sym : sym ? 0 : 1; drawkb(); return;
+    case K_SYM2: sym = sym == 1 ? 2 : 1; drawkb(); return;
+    case K_KBD: kbmode = !kbmode; sym = 0; saveui(); relayout(0); return;
+    case K_HIDE: relayout(1); return;
+    case K_ESC: s = VTERM_KEY_ESCAPE; break; case K_TAB: s = VTERM_KEY_TAB; break; case K_BS: s = VTERM_KEY_BACKSPACE; break;
+    case K_ENT: s = VTERM_KEY_ENTER; break; case K_UP: s = VTERM_KEY_UP; break; case K_DN: s = VTERM_KEY_DOWN; break;
+    case K_LT: s = VTERM_KEY_LEFT; break; case K_RT: s = VTERM_KEY_RIGHT; break;
+    case K_HOME: s = VTERM_KEY_HOME; break; case K_END: s = VTERM_KEY_END; break; case K_DEL: s = VTERM_KEY_DEL; break;
+    case K_PGUP: s = VTERM_KEY_PAGEUP; break; case K_PGDN: s = VTERM_KEY_PAGEDOWN; break;
+    case K_STAB: s = VTERM_KEY_TAB; m = VTERM_MOD_SHIFT; break;
+  }
+  if (shift == 2) m &= ~VTERM_MOD_SHIFT; /* caps lock affects letters only */
+  if (k->c == K_STAB) m = VTERM_MOD_SHIFT;
+  /* Backspace and Enter stay plain with one-shot shift, so a stray Shift cannot change what they send. */
+  if (s == VTERM_KEY_BACKSPACE || s == VTERM_KEY_ENTER) m &= ~VTERM_MOD_SHIFT;
+  if (s) vterm_keyboard_key(vt, s, m);
+  else { int c = k->c; if (shift && c >= 'a' && c <= 'z') c -= 32; vterm_keyboard_unichar(vt, c, m & ~VTERM_MOD_SHIFT); }
+  int back = !kbmode && sym && k->c == ' '; /* phone style: space after numbers goes back to letters */
+  if (shift == 1 || ctrl || alt || back) { if (shift == 1) shift = 0; ctrl = alt = 0; if (back) sym = 0; drawkb(); }
+}
+static void commit(struct touch *t) { if (t->k && !t->done) { t->done = 1; unpop(t); press(t->k); } }
+static void show(struct touch *t) { t->gen = gen; drawkey(t->k, t->kx, t->ky, t->kw, rh(rowat(t->ky)), 1); if (ischar(t->k) && t->k->c != ' ') popup(t, t->k->c); dirty = 1; }
+static void tdown(struct touch *t) {
+  if (cs && ui != 6) { /* the call screen: only its buttons, and only on release */
+    t->down = 1; t->k = 0; t->text = 4; t->moved = t->big = 0; t->done = 1; t->gen = cgen; t->sp = cbtn(t->x, t->y); if (t->sp >= 0) drawcbtn(t->sp, 1); return; }
+  if (ui) { t->down = 1; t->k = 0; t->text = t->moved = t->big = 0; t->done = 1; pintap(t->x, t->y); return; }
+  for (int i = 0; i < 10; i++) if (T[i].down && &T[i] != t) commit(&T[i]);
+  t->down = 1; t->text = t->moved = t->done = t->big = 0; t->k = 0; t->sp = t->x; t->t = now();
+  if (t->y < TOPY) { t->done = 1; if (page != PG_HOME && t->x < 300) setpage(PG_HOME); else if (page == PG_APP && hidden) relayout(0); return; } /* the bar */
+  if (page != PG_APP) { pgdown(t); return; }
+  if (vhit(t->x, t->y)) { t->k = 0; t->text = 2; t->sp = t->x; return; } /* on the picture: nothing reaches the terminal */
+  if (!(t->k = hit(t->x, t->y, &t->kx, &t->ky, &t->kw))) { t->text = 1; t->sp = t->y; return; }
+  if (ischar(t->k)) { show(t); return; }
+  t->done = 1; press(t->k); if (!t->k) return; /* the press opened another screen */
+  int c = t->k->c; if (c != K_SYM && c != K_SYM2 && c != K_KBD && c != K_HIDE && c != K_SHIFT && c != K_CTRL && c != K_ALT && !ui && on && page == PG_APP) show(t); else t->gen = -1;
+}
+static void tmove(struct touch *t) {
+  if (t->text == 4) return;
+  if (t->text == 3) { pgmove(t); return; }
+  if (t->text == 2) { if (abs(t->x - t->sp) > 60) t->moved = 1; return; }
+  if (t->text) { /* drag on the text = scroll wheel */
+    int d = (t->y - t->sp) / (CH * 2); if (abs(t->y - t->sp) > 24) t->moved = 1;
+    if (d) { t->moved = 1; t->sp += d * CH * 2; int r = (t->y - TOPY) / CH, c = t->x / CW; vterm_mouse_move(vt, r < 0 ? 0 : r < ROWS ? r : ROWS - 1, c < COLS ? c : COLS - 1, 0);
+      for (int q = abs(d); q; q--) vterm_mouse_button(vt, d > 0 ? 4 : 5, 1, 0); }
+    return;
+  }
+  if (!t->k) return;
+  if (t->k->c == ' ') {
+    if (t->done && !t->moved) return; /* already sent by a second finger */
+    int d = (t->x - t->sp) / SPACE_STEP; if (!d) return;
+    t->done = t->moved = 1; t->sp += d * SPACE_STEP;
+    for (int q = abs(d); q; q--) vterm_keyboard_key(vt, d > 0 ? VTERM_KEY_RIGHT : VTERM_KEY_LEFT, VTERM_MOD_NONE);
+    return;
+  }
+  if (t->done) return;
+  /* 14 px of slack around the key so a rolling fingertip does not switch keys */
+  if (t->x >= t->kx - 14 && t->x < t->kx + t->kw + 14 && t->y >= t->ky - 14 && t->y < t->ky + rh(rowat(t->ky)) + 14) return;
+  int kx, ky, kw; struct key *k = hit(t->x, t->y, &kx, &ky, &kw);
+  if (!k || !ischar(k) || k->c == ' ' || k == t->k) return;
+  unpop(t); t->k = k; t->kx = kx; t->ky = ky; t->kw = kw; t->t = now(); show(t);
+}
+/* Taps go to the program only while altos-texts holds its lock on TAP_FILE; the kernel drops the lock if it dies. */
+static int wanttaps(void) { int d = open(TAP_FILE, O_RDONLY | O_CLOEXEC); if (d < 0) return 0; int held = flock(d, LOCK_SH | LOCK_NB) && errno == EWOULDBLOCK; close(d); return held; }
+static void sendtap(struct touch *t) { if (t->y < TOPY || t->x < x0()) return; int r = (t->y - TOPY) / CH, c = (t->x - x0()) / CW; if (r >= ROWS || c >= COLS) return; vterm_mouse_move(vt, r, c, 0); vterm_mouse_button(vt, 1, 1, 0); vterm_mouse_button(vt, 1, 0, 0); }
+static void tup(struct touch *t) {
+  if (t->text == 4) { callup(t); t->down = t->text = 0; t->k = 0; return; }
+  if (t->text == 3) { pgup(t); t->down = t->text = 0; t->k = 0; return; }
+  if (t->text == 2) { if (vshow && !ui && on) { if (t->moved) vsend(V_SEEK, 1000 + (t->x - t->sp) / 12); else if (t->x > W - 84 && t->y < TOPY + 60) { vsend(V_STOP, 0); vhide(); } else vsend(V_TOGGLE, 0); } t->down = t->text = 0; t->k = 0; return; }
+  if (t->text && !t->moved && !t->done && !hidden && on && !ui && wanttaps()) sendtap(t);
+  else if (t->text && !t->moved && hidden) relayout(0);
+  else if (t->k) { if (t->done) unpop(t); else commit(t); }
+  t->down = t->text = 0; t->k = 0;
+}
+static int ttick(void) { /* long press and key repeat; returns the poll timeout */
+  int to = -1; long n = now();
+  for (int i = 0; i < 10; i++) { struct touch *t = &T[i]; if (!t->down || !t->k) continue;
+    if (repeats(t->k)) { to = 20; if (n - t->t > REP_MS) { press(t->k); if (!t->k) continue; t->t = n - REP_MS + 50; } }
+    else if (!t->done && t->k->alt) { to = 20; if (n - t->t > LONG_MS) { struct key a = {t->k->alt, 0, 2, 0}; int c = t->k->alt; t->done = 1; press(&a);
+      t->gen = gen; drawkey(t->k, t->kx, t->ky, t->kw, rh(rowat(t->ky)), 1); popup(t, c); } } }
+  return to;
+}
+static int bykey(const char *name) { char p[64], n[64]; for (int i = 0; i < 16; i++) { snprintf(p, 64, "/dev/input/event%d", i); int d = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC); if (d < 0) continue; n[0] = 0; ioctl(d, EVIOCGNAME(63), n); if (!strcmp(n, name)) return d; close(d); } return -1; }
+static void onsig(int s) { (void)s; quit = 1; }
+
+int main(int argc, char **argv) {
+  if (argc < 2) { fprintf(stderr, "usage: altos-term CMD [ARGS]\n"); return 2; }
+  struct fb_fix_screeninfo f; fbd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+  if (fbd < 0 || ioctl(fbd, FBIOGET_VSCREENINFO, &v) || ioctl(fbd, FBIOGET_FSCREENINFO, &f)) { perror("fb0"); return 1; }
+  W = v.xres; H = v.yres; ST = f.line_length; size_t n = (size_t)ST * H;
+  fb = mmap(0, n, PROT_READ | PROT_WRITE, MAP_SHARED, fbd, 0); if (fb == MAP_FAILED) { perror("mmap"); return 1; }
+  const char *fp[] = {"/usr/share/fonts/dejavu/DejaVuSansMono.ttf", "/usr/share/fonts/dejavu/DejaVuSans.ttf"};
+  if (FT_Init_FreeType(&ftl)) return 1;
+  for (int i = 0; i < 2; i++) if (!FT_New_Face(ftl, fp[i], 0, &face[nface])) { FT_Set_Pixel_Sizes(face[nface], 0, 29); nface++; }
+  if (!nface) { fprintf(stderr, "no font\n"); return 1; }
+  int asc = face[0]->size->metrics.ascender >> 6, desc = -(face[0]->size->metrics.descender >> 6); base = (CH - asc - desc) / 2 + asc;
+  loadui(); KBY = H - kbh(); COLS = W / CW; ROWS = (KBY - TOPY) / CH;
+  rect(0, 0, W, H, 20, 20, 19);
+  vt = vterm_new(ROWS, COLS); vterm_set_utf8(vt, 1); vs = vterm_obtain_screen(vt);
+  VTermColor fg, bg; vterm_color_rgb(&fg, 234, 230, 222); vterm_color_rgb(&bg, 20, 20, 19); vterm_state_set_default_colors(vterm_obtain_state(vt), &fg, &bg);
+  vterm_screen_set_callbacks(vs, &cbs, 0); vterm_screen_enable_altscreen(vs, 1); vterm_screen_set_damage_merge(vs, VTERM_DAMAGE_SCROLL); vterm_output_set_callback(vt, out, 0);
+  struct winsize ws = {.ws_row = ROWS, .ws_col = COLS, .ws_xpixel = W, .ws_ypixel = KBY};
+  int tfd = bykey("fts_ts"), pfd = bykey("qpnp_pon"), gfd = bykey("soc:gpio_keys"); /* power + volume down; volume up */
+  if (tfd >= 0 && ioctl(tfd, EVIOCGRAB, 1)) perror("altos-term: touch grab failed, another process holds it");
+  pid_t pid = forkpty(&pty_fd, 0, 0, &ws); if (pid < 0) { perror("forkpty"); return 1; }
+  if (!pid) { setenv("TERM", "xterm-256color", 1); setenv("COLORTERM", "truecolor", 1); execvp(argv[1], argv + 1); perror("exec"); _exit(127); }
+  fcntl(pty_fd, F_SETFL, O_NONBLOCK); fcntl(pty_fd, F_SETFD, FD_CLOEXEC); signal(SIGTERM, onsig); signal(SIGINT, onsig); signal(SIGPIPE, SIG_IGN);
+  fprintf(stderr, "altos-term %dx%d cells, touch fd %d, power fd %d\n", COLS, ROWS, tfd, pfd);
+  vterm_screen_reset(vs, 1);
+  fails = rdint(FAIL_FILE, 0); if (fails < 0) fails = 99; penalty(); redraw(); lock(); /* start locked if a PIN is set */
+  ioctl(fbd, FBIOBLANK, FB_BLANK_UNBLANK); light(bright); last_in = now(); long nextst = 0;
+  int slot = 0, tid[10]; for (int i = 0; i < 10; i++) tid[i] = -1;
+  while (!quit) {
+    if (dirty && on) { v.yoffset = 0; v.activate = FB_ACTIVATE_VBL; ioctl(fbd, FBIOPAN_DISPLAY, &v); dirty = 0; }
+    phconnect();
+    struct pollfd p[6] = {{pty_fd, POLLIN, 0}, {tfd, POLLIN, 0}, {pfd, POLLIN, 0}, {vsock, POLLIN, 0}, {gfd, POLLIN, 0}, {phfd, POLLIN, 0}};
+    int a = ttick(), b_ = idle(); if (a < 0 || b_ < a) a = b_;
+    offtick(); if (offt && a > 200) a = 200;
+    voltick(); if (volshow && (a < 0 || a > 100)) a = 100;
+    calltick(); if (conn_t && on && (a < 0 || a > 1000)) a = 1000;
+    if (dirty && on) a = 0;
+    if (phfd < 0 && (a < 0 || a > 5000)) a = 5000;
+    if (poll(p, 6, a) < 0) { if (errno != EINTR) break; continue; }
+    if (on && now() >= nextst) { status(0); nextst = now() + 5000; }
+    if (p[3].fd >= 0 && p[3].fd == vsock && p[3].revents) vread();
+    if (p[5].fd >= 0 && p[5].fd == phfd && p[5].revents) phread();
+    if (p[0].revents) {
+      char b[16384]; ssize_t k; int tot = 0;
+      while (tot < 131072 && (k = read(pty_fd, b, sizeof b)) > 0) { vterm_input_write(vt, b, k); tot += k; }
+      vterm_screen_flush_damage(vs);
+      if (!tot && (p[0].revents & (POLLHUP | POLLERR))) break;
+    }
+    struct input_event e;
+    if (p[2].revents & POLLIN) while (read(pfd, &e, sizeof e) == sizeof e) if (e.type == EV_KEY && e.value >= 1) {
+      if (e.code == KEY_POWER && e.value == 1) setpower(!on); else if (e.code == KEY_VOLUMEDOWN) volkey(0); }
+    if (gfd >= 0 && (p[4].revents & POLLIN)) while (read(gfd, &e, sizeof e) == sizeof e) if (e.type == EV_KEY && e.value >= 1 && e.code == KEY_VOLUMEUP) volkey(1);
+    if (tfd >= 0 && (p[1].revents & POLLIN)) while (read(tfd, &e, sizeof e) == sizeof e) {
+      if (e.type == EV_ABS) {
+        if (e.code == ABS_MT_SLOT) slot = e.value < 0 || e.value > 9 ? 0 : e.value;
+        else if (e.code == ABS_MT_TRACKING_ID) tid[slot] = e.value;
+        else if (e.code == ABS_MT_POSITION_X) T[slot].x = e.value;
+        else if (e.code == ABS_MT_POSITION_Y) T[slot].y = e.value;
+      } else if (e.type == EV_SYN && e.code == SYN_REPORT) for (int s = 0; s < 10; s++) {
+        if (tid[s] >= 0 && !T[s].down) { if (on) { last_in = now(); tdown(&T[s]); } }
+        else if (tid[s] < 0 && T[s].down) tup(&T[s]);
+        else if (T[s].down) tmove(&T[s]);
+      }
+    }
+  }
+  vend(); int st = 0; waitpid(pid, &st, WNOHANG); return 0;
+}

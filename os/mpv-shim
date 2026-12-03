@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stand-in for mpv inside the jail. Takes the 11-character video ID from a YouTube link and hands altos-play a plain watch
+# link, which it checks again. Anything else is ignored.
+for a in "$@"; do
+  id=$(printf '%s\n' "$a" | head -n 1 | sed -nE 's#^https://(www\.)?(youtube\.com/(embed/|watch\?v=)|youtu\.be/)([A-Za-z0-9_-]{11})([?&].*)?$#\4#p')
+  [ -n "$id" ] && [ -p /run/altos-play/url ] && { printf 'https://www.youtube.com/watch?v=%s\n' "$id" > /run/altos-play/url; exit 0; }
+done
+exit 1

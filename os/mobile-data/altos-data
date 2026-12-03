@@ -1,0 +1,44 @@
+#!/bin/sh
+# altos-data: mobile data as a separate path. Wi-Fi stays the default: the mobile route is only in table 200 (no fallback).
+# Off switch: touch /etc/altos/data-off. After an unclean start it stays off until /var/lib/altos/data-trying is removed.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin; M=/usr/sbin/altos-mdata; IF=rmnet_data0; T=/var/lib/altos/data-trying; L=/run/w
+mkdir -p $L; BOOT=$(cat /proc/sys/kernel/random/boot_id); MARK=$L/data-setup
+say() { echo "$(date +%T) $*"; }
+[ -e /etc/altos/data-off ] && { say "off (data-off)"; exit 0; }
+[ -x $M ] || { say "no altos-mdata"; exit 0; }
+if [ -e $T ] && [ "$(cat $T)" != "$BOOT" ]; then say "last start did not finish; staying off. Remove $T to retry"; exit 0; fi
+port() { qrtr-lookup 2>/dev/null | awk -v s=$1 '$1==s && $4==0 {print $5; exit}'; }
+# Wi-Fi first: wait up to 3 minutes for wlan0, then for the modem services
+i=0; while [ $i -lt 60 ] && [ ! -e /sys/class/net/wlan0 ]; do sleep 3; i=$((i+1)); done; sleep 5
+i=0; while [ $i -lt 60 ] && [ -z "$(port 1)" -o -z "$(port 2)" -o -z "$(port 3)" -o -z "$(port 26)" -o -z "$(port 47)" ]; do sleep 3; i=$((i+1)); done
+[ -n "$(port 47)" ] && [ -n "$(port 26)" ] || { say "modem services missing"; exit 0; }
+# firewall before anything else; without it, do nothing
+fw() { for c in INPUT FORWARD; do $1 -w 5 -C $c -i 'rmnet_data+' -j DROP 2>/dev/null || $1 -w 5 -A $c -i 'rmnet_data+' -j DROP || return 1; done; $1 -w 5 -C FORWARD -o 'rmnet_data+' -j DROP 2>/dev/null || $1 -w 5 -A FORWARD -o 'rmnet_data+' -j DROP; }
+fw4() { iptables-legacy -w 5 -C INPUT -i 'rmnet_data+' -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || iptables-legacy -w 5 -I INPUT -i 'rmnet_data+' -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT; }
+fw4 && fw iptables-legacy && fw ip6tables-legacy || { say "firewall failed, not connecting"; exit 0; }
+if [ "$(cat $MARK 2>/dev/null)" != "$BOOT" ]; then
+  mkdir -p /var/lib/altos; echo "$BOOT" >$T; sync; trap 'rm -f $T; exit 0' TERM INT
+  ( $M dpm $(port 47) >$L/data-dpm.log 2>&1 </dev/null & ); sleep 3
+  grep -q 'dpm open' $L/data-dpm.log || { say "dpm failed"; rm -f $T; exit 0; }
+  $M online $(port 2) || say "radio on failed"
+  $M setup $(port 26) || { say "data format failed"; rm -f $T; exit 0; }
+  echo 1 >/proc/sys/net/ipv6/conf/rmnet_ipa0/disable_ipv6; ip link set rmnet_ipa0 up
+  ip link add link rmnet_ipa0 name $IF type rmnet mux_id 1 ingress-deaggregation on || { say "link failed"; rm -f $T; exit 0; }
+  echo 1 >/proc/sys/net/ipv6/conf/$IF/disable_ipv6; echo "$BOOT" >$MARK
+else $M online $(port 2) || true; fi
+down() { ip addr flush dev $IF 2>/dev/null; ip link set $IF down 2>/dev/null; while ip rule del pref 1000 2>/dev/null; do :; done; ip route flush table 200 2>/dev/null; }
+w=30
+while :; do
+  if $M home $(port 3); then
+    : >$L/data.log; $M start $(port 1) >$L/data.log 2>&1 </dev/null & pid=$!
+    i=0; while [ $i -lt 60 ] && kill -0 $pid 2>/dev/null && ! grep -q '^ready' $L/data.log; do sleep 1; i=$((i+1)); done
+    A=$(sed -n 's/^ip=//p' $L/data.log)
+    if grep -q '^ready' $L/data.log && [ -n "$A" ]; then
+      down; ip addr add $A/32 dev $IF && ip link set $IF mtu $(sed -n 's/^mtu=//p' $L/data.log | grep . || echo 1400) up &&
+      ip route add default dev $IF src $A table 200 && ip rule add from $A lookup 200 pref 1000 && say "connected"
+      sleep 20; kill -0 $pid 2>/dev/null && { rm -f $T; w=30; }
+      wait $pid; say "session ended"; down
+    else kill $pid 2>/dev/null; wait $pid 2>/dev/null; say "no session: $(tail -1 $L/data.log)"; rm -f $T; fi
+  else rm -f $T; fi
+  sleep $w; w=$((w*2)); [ $w -gt 600 ] && w=600
+done

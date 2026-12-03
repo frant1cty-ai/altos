@@ -1,0 +1,39 @@
+S=${S:?set S to a scratch folder holding root/ui/t-texts}; R=$S/root; cd $S; export LANG=C.UTF-8 HOME=/root; unset TMUX TMUX_PANE
+I="tmux -L tin -f $S/in.conf"; O="tmux -L tout -f $S/out.conf"; $I kill-server 2>/dev/null; $O kill-server 2>/dev/null; sleep .3
+printf 'set -g mouse on\nset -g status off\nset -g escape-time 10\nset -g default-terminal tmux-256color\nset -ga terminal-features ",tmux-256color:RGB"\n' > in.conf; printf 'set -g status off\nset -g escape-time 10\nset -ga terminal-features ",*:RGB"\n' > out.conf
+rm -rf st sent failnext tap; mkdir -m700 st; n=$(date +%s); hx(){ printf "$1" | od -An -tx1 | tr -d ' \n'; }
+out(){ echo "out $1 $2 $(hx "$3")" >> st/messages; }
+out $((n-90000)) +12505550123 'Are we still on for Saturday?'; out $((n-3000)) 2505550123 'Running ten minutes late, sorry about that. Save me a seat near the window if you can!'
+out $((n-2000)) +16045550188 'caf\303\251 \360\237\230\200 \346\227\245\346\234\254 ok'
+# a received text: "hellohello" from a sample number, today
+echo "in $n 040b917238880900f10000622110909200000ae8329bfd4697d9ec37" >> st/messages
+echo "in $n 040b915220555510f30000622110909200000ae8329bfd4697d9ec37" >> st/messages
+echo 'in 5 00ff' >> st/messages
+$O new-session -d -x 60 -y 36 "$I new-session -s m 'sleep 600'"; sleep .7
+$I new-window -S -n texts "$S/root/ui/t-texts 2>$S/err; echo exit \$? >> $S/err; sleep 1"; sleep .8
+P(){ $O capture-pane -p; }; shot(){ $O capture-pane -e -p | sed 's/$/\r/' | sed '$ s/\r$//' | head -c -1 | chroot $R /ui/render /ui/$1.png; }
+tap(){ $O send-keys -l "$(printf '\033[<0;%d;%dM\033[<0;%d;%dm' $2 $1 $2 $1)"; sleep ${3:-.5}; }
+ty(){ $O send-keys -l "$1"; sleep .3; }
+f=0; has(){ if P | grep -qF -- "$2"; then echo "ok   $1"; else echo "FAIL $1"; f=1; P; fi; }; no(){ if P | grep -qF -- "$2"; then echo "FAIL $1"; f=1; else echo "ok   $1"; fi; }
+ck(){ if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; f=1; fi; }
+has "list" "Texts"; has "received thread" "+27838890001"; ck "numbers with and without +1 are one thread" '[ $(P | grep -c 2505550123) = 1 ]'; shot list
+tap 6 20 .05; tap 2 4 .1; has "double tap does not go back" "Back"; sleep .5
+has "newest thread opened" "hellohello"; shot thread
+tap 2 4; tap 10 20; P | head -8 >/dev/null; tap 2 4; has "back to list" "Close"
+row=$(P | grep -n 2505550123 | head -1 | cut -d: -f1); tap $row 20; has "bubble text" "Saturday"; shot long
+ty 'hello there'; $O send-keys Enter; ty "line 2 with \$(id) 'quotes'"; ck "enter sends nothing" '[ ! -e sent ]'; has "two lines" "line 2"; shot compose
+tap 34 55 .1; has "sending shown" "Sending to"; tap 34 55 .1; tap 34 55 1.6; ck "sent exactly once, text intact" '[ $(grep -c "send|" sent) = 1 ] && grep -qF "line 2 with \$(id) '"'quotes'"'" sent'; has "box cleared" "Text message"; shot sent
+touch failnext; ty 'keep me'; tap 35 55 1.6; has "failure shown" "roaming"; has "draft kept" "keep me"; shot failed
+tap 2 4; has "draft in list" "Draft: keep me"; rm failnext
+tap 2 55; has "new screen" "Phone number"; tap 35 55; ck "no number, no send" '[ $(grep -c "send|" sent) = 2 ]'
+ty '(604) 555-0199x'; has "number filtered" "6045550199"; $O send-keys Enter; sleep .2; ty 'first text'; shot new; tap 35 55 1.7; ck "new text sent" 'grep -q "send|6045550199|first text" sent'; has "moved to its thread" "first text"; no "left new screen" "New text"
+$O send-keys Escape; sleep .5; has "escape goes back" "Close"
+ck "marked read" 'grep -q "7838890001" st/read && [ $(stat -c %a st/read) = 600 ]'
+echo "in $n 040b917238880900f10000622110909201000ae8329bfd4697d9ec37" >> st/messages; sleep 1.5; P | sed -n 5,8p | grep -q 27838890001 && echo "ok   arrival moves thread to top by itself" || { echo FAIL arrival; f=1; }; shot unread
+$O resize-window -x 60 -y 58; sleep .6; has "hidden keyboard size" "Texts"; $O resize-window -x 60 -y 10; sleep .5; has "tiny size survives" "Too small"; $O resize-window -x 60 -y 36; sleep .5; has "back to size" "Texts"
+ck "second copy refused" '! $S/root/ui/t-texts </dev/null >/dev/null 2>&1'
+# junk input
+i=0; while [ $i -lt 60 ]; do head -c 400 /dev/urandom | tr -d '\023\003\033' > junk; tmux -L tout load-buffer junk; $O paste-buffer -r; tap $((i%36+1)) $((i*7%47+13)) .02; i=$((i+1)); done; sleep 1
+ck "survives junk" '! grep -q exit err'
+for q in 1 2 3; do $O send-keys Escape; sleep .6; done; sleep 2; ck "clean exit 0" 'grep -q "exit 0" err'; cat err; ck "tap lock released" 'flock -n tap true'
+$I kill-server; $O kill-server 2>/dev/null; echo failed=$f

@@ -1,0 +1,4 @@
+::sysinit:/usr/sbin/altos-rc
+::respawn:/usr/bin/altos-ui
+::ctrlaltdel:/sbin/reboot
+::shutdown:/usr/sbin/altos-down

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Join a WPA network. The password is read without echo and kept only in RAM (hashed PSK, mode 600).
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin; umask 077
+ip link set wlan0 up; iw dev wlan0 scan 2>/dev/null | sed -n 's/^\tSSID: //p' | sort -u | grep -v '^$'
+printf 'Network name: '; IFS= read -r s; printf 'Password (hidden), then Enter: '
+# wpa_passphrase reads the password from the terminal itself, with echo off
+{ echo 'ctrl_interface=/run/wpa'; wpa_passphrase "$s" | grep -vE '#psk|^#'; } > /run/wpa.conf; echo
+grep -q 'psk=' /run/wpa.conf || { echo 'Bad password (8 to 63 characters)'; exit 1; }
+[ -n "$(pidof wpa_supplicant)" ] && kill $(pidof wpa_supplicant) && sleep 1
+wpa_supplicant -B -i wlan0 -D nl80211 -c /run/wpa.conf >/run/w/wpa.log 2>&1
+mkdir -p /usr/share/udhcpc; for i in $(seq 1 20); do wpa_cli -p /run/wpa -i wlan0 status | grep -q COMPLETED && break; sleep 1; done
+wpa_cli -p /run/wpa -i wlan0 status | grep -q COMPLETED || { echo 'Could not connect (wrong password?)'; exit 1; }
+udhcpc -i wlan0 -q -n && ntpd -q -n -p pool.ntp.org >/dev/null 2>&1; ping -c1 -W4 api.anthropic.com >/dev/null 2>&1 && echo 'Connected to the internet.' || echo 'Joined Wi-Fi, but the internet check failed.'

@@ -1,0 +1,25 @@
+#!/bin/sh
+# altos-callaudio [mic] : call audio through the earpiece for the current call, until stopped (SIGTERM).
+# Without "mic" the microphone input stays switched off (the other end hears silence). Everything is switched off on exit.
+A=/opt/altos-audio; B=$A/callpcm
+am() { ALSA_CONFIG_DIR=$A/root/usr/share/alsa ALSA_CONFIG_PATH=$A/root/usr/share/alsa/alsa.conf $A/root/lib/ld-musl-aarch64.so.1 --library-path $A/root/usr/lib:$A/root/lib $A/root/usr/bin/amixer -D hw:0 -q cset name="$1" "$2"; }
+PF=/run/altos-callaudio.pid
+if [ "$1" = mute ]; then # mute on|off: switch microphone input off/on, only during call audio
+  [ -s $PF ] && kill -0 "$(cat $PF)" 2>/dev/null || exit 1
+  if [ "$2" = on ]; then am 'ADC1_INP1 Switch' 0; else am 'ADC1_INP1 Switch' 1; fi; exit $?
+fi
+[ -e /proc/asound/card0 ] || { echo "no sound card"; exit 1; }
+grep -q RUNNING /proc/asound/card0/pcm0p/sub0/status 2>/dev/null && { echo "other sound is playing; not starting"; exit 1; }
+off() {
+  am 'INT0_MI2S_RX_Voice Mixer VoiceMMode1' 0; am 'VoiceMMode1_Tx Mixer INT3_MI2S_TX_MMode1' 0
+  am 'ADC1_INP1 Switch' 0; am 'DEC1 MUX' ZERO; am 'IIR1 INP1 MUX' ZERO; am 'EAR_S' ZERO; am 'RDAC2 MUX' ZERO; am 'RX1 MIX1 INP1' ZERO
+  echo "call audio off"
+}
+trap 'kill $P 2>/dev/null; wait $P 2>/dev/null; off; : > $PF; exit 0' TERM INT HUP
+echo $$ > $PF
+# earpiece, at Android's stock earpiece levels
+am 'RX1 MIX1 INP1' RX1; am 'RDAC2 MUX' RX1; am 'RX1 Digital Volume' 84; am 'EAR PA Gain' POS_6_DB; am 'EAR_S' Switch
+if [ "$1" = mic ]; then am 'ADC1 Volume' 6; am 'DEC1 MUX' ADC1; am 'ADC1_INP1 Switch' 1; am 'IIR1 INP1 MUX' DEC1; echo "MICROPHONE ON"; else echo "microphone off"; fi
+am 'INT0_MI2S_RX_Voice Mixer VoiceMMode1' 1; am 'VoiceMMode1_Tx Mixer INT3_MI2S_TX_MMode1' 1
+ALSA_CONFIG_DIR=$A/root/usr/share/alsa ALSA_CONFIG_PATH=$A/root/usr/share/alsa/alsa.conf $A/root/lib/ld-musl-aarch64.so.1 --library-path $A/root/usr/lib:$A/root/lib $B & P=$!
+wait $P; off; : > $PF

@@ -1,0 +1,14 @@
+#!/bin/sh
+# altos-down: stop everything that could write, then make / read-only. Run by init at shutdown (and by altos-reboot).
+# busybox init runs its "shutdown" actions BEFORE it kills processes, so stopping them is our job.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin; cd /; K=/dev/kmsg; exec </dev/null >/dev/null 2>&1
+say() { echo "altos-down: $*" >> $K; }
+skip=" 1 $$ "; p=$$; while [ "$p" -gt 1 ] 2>/dev/null; do skip="$skip$p "; p=$(sed -n 's/^PPid:[^0-9]*//p' /proc/$p/status); done
+# leave the modem holder alone: closing it makes the kernel stop the modem, which can stall a shutdown
+for d in /proc/[0-9]*; do for f in $d/fd/*; do [ "$(readlink $f)" = /dev/subsys_modem ] && skip="$skip${d#/proc/} " && break; done; done
+targets() { for d in /proc/[0-9]*; do p=${d#/proc/}; case "$skip" in *" $p "*) continue;; esac; readlink $d/exe >/dev/null && [ "$(sed -n 's/^PPid:[^0-9]*//p' $d/status)" != "$$" ] && echo $p; done; }
+t=$(targets); say "stopping $(echo $t | wc -w) processes"; sync; kill -TERM $t
+i=0; while [ $i -lt 15 ] && [ -n "$(targets)" ]; do sleep 0.2; i=$((i+1)); done
+t=$(targets); [ -n "$t" ] && { say "killing $(echo $t | wc -w)"; kill -KILL $t; sleep 0.5; }
+sync; i=0; while [ $i -lt 5 ]; do mount -o remount,ro / && { say "root is read-only, clean"; exit 0; }; sleep 0.3; i=$((i+1)); done
+say "could not remount read-only, forcing"; sync; echo u > /proc/sysrq-trigger; sleep 1; sync; exit 1

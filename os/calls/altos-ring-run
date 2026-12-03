@@ -1,0 +1,5 @@
+#!/bin/sh
+# runs altos-ring with the ALSA library kept in /opt/altos-audio/root
+A=/opt/altos-audio
+export ALSA_CONFIG_DIR=$A/root/usr/share/alsa ALSA_CONFIG_PATH=$A/root/usr/share/alsa/alsa.conf
+exec $A/root/lib/ld-musl-aarch64.so.1 --library-path $A/root/usr/lib:$A/root/lib $A/altos-ring "$@"

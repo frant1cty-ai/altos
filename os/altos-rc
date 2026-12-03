@@ -1,0 +1,18 @@
+#!/bin/sh
+# AltOS system start (busybox init sysinit)
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; exec >/var/log/altos-rc.log 2>&1
+hostname altos; mount -t tmpfs tmpfs /tmp; mkdir -p /run/w; ip link set lo up
+[ -s /var/lib/altos/time ] && date -u -s @$(cat /var/lib/altos/time)
+echo "altos: rc" > /dev/kmsg; . /usr/sbin/altos-usb
+# the kernel defaults to full speed all the time; stock Android also switches to schedutil after boot
+for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do echo schedutil > $g; done
+echo 1536M > /sys/block/zram0/disksize && mkswap /dev/zram0 && swapon -p 10 /dev/zram0
+# the speaker (audio processor and modules) comes up after the Wi-Fi helpers, in the background; see altos-audio-up
+(wifi-up; /usr/sbin/altos-audio-up </dev/null >/dev/null 2>&1 & wifi-auto) >/var/log/altos-wifi.log 2>&1 </dev/null &
+# mobile data, in the background and after Wi-Fi; a separate path, never the default route
+[ -x /usr/sbin/altos-data ] && /usr/sbin/altos-data >/var/log/altos-data.log 2>&1 </dev/null &
+# phone calls: the call service waits for the modem itself and is restarted if it stops. Off switch: /etc/altos/phone-off
+[ -x /usr/sbin/altos-phoned ] && ( while [ ! -e /etc/altos/phone-off ]; do /usr/sbin/altos-phoned; sleep 5; done ) >/var/log/altos-phone.log 2>&1 </dev/null &
+# text messages: saved to disk, then acknowledged; opens no network port
+[ -x /usr/sbin/altos-smsd ] && /usr/sbin/altos-smsd >/var/log/altos-sms.log 2>&1 </dev/null &
+exit 0

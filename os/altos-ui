@@ -1,0 +1,5 @@
+#!/bin/sh
+# Start the on-screen terminal; the session lives in tmux "main" so it can be shared over SSH.
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8
+printf 'set -g mouse on\nset -g status off\nset -g escape-time 10\nset -g default-terminal tmux-256color\nset -ga terminal-features ",xterm-256color:RGB"\n' > /run/tmux.conf
+while :; do altos-term tmux -u -f /run/tmux.conf new-session -A -s main /usr/bin/altos-session; sleep 2; done

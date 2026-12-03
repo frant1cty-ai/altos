@@ -1,0 +1,6 @@
+# sourced: is this really our partition? Every check must pass, or nothing touches it.
+altos_disk_ok() {
+  ! grep -q altosrescue=1 ${CMDLINE:-/proc/cmdline} || return 1
+  grep -qx PARTNAME=userdata ${UEVENT:-/sys/class/block/mmcblk0p69/uevent} || return 1
+  blkid ${DISK:-/dev/mmcblk0p69} | grep -q 'LABEL="ALTOS"' || return 1
+}

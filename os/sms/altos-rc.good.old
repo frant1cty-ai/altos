@@ -1,0 +1,11 @@
+#!/bin/sh
+# AltOS system start (busybox init sysinit)
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; exec >/var/log/altos-rc.log 2>&1
+hostname altos; mount -t tmpfs tmpfs /tmp; mkdir -p /run/w; ip link set lo up
+[ -s /var/lib/altos/time ] && date -u -s @$(cat /var/lib/altos/time)
+echo "altos: rc" > /dev/kmsg; . /usr/sbin/altos-usb
+# the kernel defaults to full speed all the time; stock Android also switches to schedutil after boot
+for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do echo schedutil > $g; done
+echo 1536M > /sys/block/zram0/disksize && mkswap /dev/zram0 && swapon -p 10 /dev/zram0
+(wifi-up; wifi-auto) >/var/log/altos-wifi.log 2>&1 </dev/null &
+exit 0

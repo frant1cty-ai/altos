@@ -1,0 +1,13 @@
+#!/bin/sh
+# What runs on the phone's screen: get online, then Claude Code, then a shell when it exits.
+. /etc/profile.d/altos.sh; export HOME=/root LANG=C.UTF-8 SHELL=/bin/bash; cd /root
+online() { [ $(date +%Y) -ge 2026 ] && getent hosts api.anthropic.com >/dev/null 2>&1; }
+while :; do
+  if ! online; then
+    printf 'AltOS: starting Wi-Fi'; i=0; while [ $i -lt 30 ] && [ ! -e /sys/class/net/wlan0 ]; do printf .; sleep 2; i=$((i+1)); done; echo
+    if [ -s /etc/altos/wpa.conf ]; then printf 'Connecting'; i=0; while [ $i -lt 20 ] && ! online; do printf .; sleep 2; i=$((i+1)); done; echo; fi
+    online || { echo 'Not online. Choose a Wi-Fi network (Ctrl+C for a shell):'; wifi-connect; }
+  fi
+  if online; then claude; printf '\nClaude closed. '; else printf '\nStill offline. '; fi
+  echo 'Type exit to start again.'; bash -l
+done

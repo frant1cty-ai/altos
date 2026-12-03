@@ -1,0 +1,10 @@
+# sourced: bring up USB networking, DHCP and SSH, on the USB interface only
+ip link set lo up; mkdir -p /config; mount -t configfs none /config 2>/dev/null; G=/config/usb_gadget/g1
+if [ ! -d $G ]; then mkdir -p $G; mkdir -p $G/strings/0x409; mkdir -p $G/configs/c.1; mkdir -p $G/configs/c.1/strings/0x409; mkdir -p $G/functions/ncm.usb0
+echo 0x1d6b > $G/idVendor; echo 0x0104 > $G/idProduct; echo AltOS > $G/strings/0x409/manufacturer; echo AltOS-S62 > $G/strings/0x409/product; echo 1 > $G/strings/0x409/serialnumber
+echo ncm > $G/configs/c.1/strings/0x409/configuration; ln -s $G/functions/ncm.usb0 $G/configs/c.1/; fi
+i=0; while [ $i -lt 20 ]; do [ -n "$(cat $G/UDC)" ] && break; echo a800000.dwc3 > $G/UDC; sleep 0.5; i=$((i+1)); done
+ip link set usb0 up; ip addr add 172.16.62.1/24 dev usb0 2>/dev/null; mkdir -p /var/lib/misc; mkdir -p /run/w; : > /run/w/udhcpd.leases
+printf 'start 172.16.62.2\nend 172.16.62.20\ninterface usb0\nlease_file /run/w/udhcpd.leases\noption subnet 255.255.255.0\n' > /run/udhcpd.conf
+pidof dropbear >/dev/null || dropbear -E -s -j -k -l usb0
+(busybox-extras udhcpd -f /run/udhcpd.conf >/dev/null 2>&1 </dev/null &)

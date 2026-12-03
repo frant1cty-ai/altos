@@ -1,0 +1,3 @@
+#!/bin/sh
+# phone: list | dial NUMBER | answer | end | mute on|off  (talks to altos-phoned)
+exec /usr/sbin/altos-phoned cli "$@"

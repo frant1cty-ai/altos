@@ -1,0 +1,109 @@
+# AltOS on a Cat S62
+
+You are running as root on the phone itself. AltOS is the stock Cat S62 kernel (4.19.157, Qualcomm SDM660)
+with an Alpine 3.24 (musl, busybox init) userland. There is no Android running.
+
+## Never do these
+- Never write to `/dev/mmcblk0` or any partition other than the mounted root (`/dev/mmcblk0p69`). No `dd`, `mkfs`,
+  partition editing, or bootloader flashing. `modemst1/2` (p52, p53), `persist` (p54), `fsg` (p11), `fsc` (p48),
+  `devinfo` (p36), `sec` (p45) and all `xbl/abl/tz/rpm/hyp/pmic/keymaster` partitions hold irreplaceable or
+  boot-critical data. Damage there can permanently brick the phone or lose its IMEI and SIM unlock.
+- Never boot or restore stock Android while AltOS is installed. On 2026-12-01 the bootloader fell back to Android in slot A,
+  which mounted our root, added folders and asked to wipe it. If a recovery screen appears, choose nothing and tell the user.
+- The slot B "successful" mark lives in the partition table and must not be touched from here. Flashing boot_b or changing
+  slots can clear it; after about 7 starts without it the phone falls back to Android. Only the PC session checks and sets it.
+- Never upload, print or commit `/rmtfs`, `/vendor/firmware_mnt`, `/etc/altos/wpa.conf`, `/etc/dropbear`,
+  `/root/.claude/.credentials.json` or `/root/.ssh`. `/rmtfs` contains this phone's modem identity.
+- Do not change `/rmtfs`, the `rmtfs` options, or anything that would make the modem use the real partitions.
+- Ask the user before: rebooting, opening network ports, removing packages, or changing the startup scripts below.
+
+## How it starts
+1. Bootloader loads `boot_b` (stock kernel + our initramfs). Its `/init` is `os/init-boot`: it mounts p69 only if the
+   partition name is `userdata` and the label is `ALTOS`, otherwise it stays in a rescue system with SSH over USB.
+2. `/sbin/init` (busybox, `/etc/inittab`) runs `/usr/sbin/altos-rc`: USB network + SSH (`altos-usb`), zram, then Wi-Fi.
+3. Shutdown: init runs `altos-down`, which stops every program, then makes / read-only. init runs its shutdown action
+   BEFORE killing processes, so `altos-down` must do it. The CPU governor is set to `schedutil` in `altos-rc`.
+4. `altos-ui` runs `altos-term` (screen, home screen, settings, keyboards), which runs tmux session `main` with `altos-session`
+   (Claude) in window 0. Home tiles open tmux windows: Texts (`texts`), YouTube (`youtube`), Terminal (`shell`), Wi-Fi (`wifi`).
+
+| File on the phone | Source | Purpose |
+|---|---|---|
+| `/usr/bin/altos-term` | `os/altos-term.c` | Framebuffer terminal (libvterm, FreeType), home screen, settings page, phone-style and terminal keyboards, status bar, sleep timer, PIN lock, and the only drawer of video frames |
+| `/usr/bin/altos-video`, `/usr/sbin/altos-jail`, `/opt/altos-video` | `os/altos-video`, `os/altos-jail.c`, `os/altos-play.c` | YouTube: youtube-tui and libmpv run jailed as uid 5001 in `/opt/altos-video`; frames go to altos-term over a socket and sealed shared memory (`os/altos-video.h`). Plays through the speaker; the jail holds only the playback and control devices and its syscall filter refuses every mixer write |
+| `/usr/sbin/altos-audio-up`, `/opt/altos-audio/step` | `os/altos-audio-up`, `os/altos-audio-step` | Speaker at startup: 28 vendor audio modules, audio processor (ADSP), routing |
+| `/usr/bin/altos-session`, `altos-ui` | `os/` | Gets online, runs `claude`, restarts it |
+| `/usr/sbin/altos-rc`, `altos-usb` | `os/` | System start, USB network and SSH (USB only, key only) |
+| `/usr/sbin/wifi-up`, `wifi-auto`, `wifi-connect` | `os/` (`wifi-connect.disk`) | Modem/Wi-Fi bring-up, rejoin, join a network |
+| `/usr/sbin/altos-reboot`, `altos-down` | `os/altos-reboot.c`, `os/altos-down` | Clean restart (`altos-reboot`, `altos-reboot bootloader`) and clean shutdown |
+
+The source here is a copy. The master copy and the boot image tools are on the user's PC; the boot image cannot be
+rebuilt on the phone yet. Tell the user which files you changed so they can be copied back.
+
+## Facts that took effort to learn
+- `/dev/fb0`: 1080x2160, 32 bpp, stride 4352, RGBA byte order. The driver allocates memory only on `mmap`, and
+  needs `FBIOPAN_DISPLAY` after drawing. Screenshot: `dd if=/dev/fb0 bs=4352 count=2160`.
+- Touch is `fts_ts` (multitouch type B); the power key is on `qpnp_pon`. Find input devices by name, not number.
+- Backlight: `/sys/class/leds/lcd-backlight/brightness` (0-255).
+- Wi-Fi needs, within 300 s of boot: `qrtr-ns`, `rmtfs` (file copies in `/rmtfs`), `pd-mapper`, `tftp_server` and
+  `cnss-daemon` (stock Android binaries with a stub `libperipheral_client`), then the modem, then `qca_cld3_wlan.ko`.
+- The kernel loads only modules signed with the vendor's key, so you cannot build kernel modules. There is no `VT`,
+  no `devtmpfs` (nodes come from `mdev`, rules in `/etc/mdev.conf`) and no user or PID namespaces.
+- `pd-mapper` drops privileges and needs `/dev/urandom` world-readable.
+- The clock starts near 1970 until `ntpd` runs, so TLS fails until then.
+- Android's thermal manager is absent. Check `/sys/class/thermal/*/temp` before long heavy jobs, and stop at 60 C.
+
+## Screen lock and settings (all inside altos-term)
+- Never read, print, change or delete `/etc/altos/pin` (salted SHA-512 hash) or `/var/lib/altos/pin-fails`, and never weaken
+  the lock. A missing PIN file means no lock; a damaged one must stay locked. The user can reset it over USB SSH.
+- While `ui != 0` nothing from the terminal may be drawn and no touch may reach it. Keep the tests for this passing, and
+  when you change lock code, break it on purpose to prove a test fails.
+- Power off (menu) needs two taps 0.4 to 4 s apart, then sends SIGUSR2 to busybox init, which unmounts and powers off.
+  Do not make it one tap, and do not call `reboot(2)` directly from the terminal program. The menu must stay
+  unreachable while locked.
+- Plugged in is detected from the battery status: `usb/online` stays 0 on a PC port.
+- `/var/lib/altos/ui.conf` holds `brightness sleep keyboard extra-row` (keyboard 0 phone, 1 terminal). Temperatures come from the `cpu*-usr` thermal zones.
+- Test build flags: see `tools/uitest.sh`. Do not name a test variable `fails`: the program has one, and C merges them.
+
+- The home screen and settings are drawn only when `ui == 0` and act only on release of a touch that began after the last
+  lock or page change (`pgen`). Video frames are drawn only on the app page (`vmay()`); leaving it pauses the player.
+- The clock uses `/etc/localtime` (copied from the user's PC, America/Vancouver). Alpine has no tzdata installed.
+- Sound: `altos-audio-up` runs once after the Wi-Fi helpers. It pauses `pd-mapper` while loading `q6_pdr` and `q6_notifier`
+  (otherwise the audio drivers miss the ADSP's "up" and no sound card appears), starts the ADSP, loads the rest and routes
+  `MultiMedia1` to `SEC_MI2S_RX` (the AW881xx speaker amplifier). `/var/lib/altos/audio-start` says `trying` if a start never
+  finished; then sound stays off at every boot until the user decides. `touch /etc/altos/no-audio` turns it off.
+  Never raise `aw881xx_rx_volume` or play loud test sounds; volume is the player's (0-100, from the volume buttons, 16 steps).
+  Mixer tools: `/opt/altos-audio/root` (needs `ALSA_CONFIG_DIR` and `ALSA_CONFIG_PATH`, see `step`). No microphone path is opened.
+- Calls: `altos-phoned` (`os/calls/altos-phoned.c`) is the only program using the modem's voice service (QMI VOICE, QRTR
+  service 9). altos-term and `phone list|dial N|answer|end|mute on|off` talk to it over /run/altos-phone.sock (root only).
+  It refuses emergency/service numbers and anything that is not 10-15 digits: AltOS cannot make emergency calls yet.
+  Call audio (`/opt/altos-audio/altos-callaudio`: earpiece + microphone 1) runs only while a call is connected.
+  Calls go over 3G (Telus CSFB); VoLTE does not work. Log: /var/lib/altos/calls. Off switch: /etc/altos/phone-off.
+  While a call is up, altos-term shows only the call screen (even over the lock screen) and only its buttons work.
+  Ringing: altos-phoned starts `/opt/altos-audio/altos-ring-run LEVEL` (chime on stream hw:0,1 + vibration) while a call rings
+  in; volume buttons send SILENCE. 10 s into a connected call altos-term turns the screen off without locking.
+  Never place test calls to numbers the user has not given you in this session, and never to emergency numbers.
+- `texts-on`/`texts-off` (from the SMS work) install OLD terminal builds without video or the home screen. Do not run them.
+
+## Changing things safely
+- Replace running scripts by writing `file.new` and then `mv file.new file`, never in place.
+- Before replacing a working file, save it as `file.good`. Check shell scripts with `sh -n`.
+- `altos-term` grabs the touchscreen (`EVIOCGRAB`). It must open input devices with `O_CLOEXEC`: an early version
+  leaked the grab to the tmux server, so restarting it killed touch until a reboot. That version is
+  `/usr/bin/altos-term.old-leaks-touch`: never start it. `altos-term.good` is the current working program.
+- Never restart `altos-term` in place to try a build. Run its tests (`os/tests/altos-term-test.c`, which includes
+  `altos-term.c`, so copy it beside that file first) and
+  have the user install, reboot and confirm touch. If touch dies, only a reboot frees the grab; SSH still works.
+- Do NOT `apk add` compilers or -dev packages into the live system: that can upgrade zlib, which dropbear (SSH) links.
+  Build in an isolated apk root (`apk --root DIR --initdb`, same repositories and keys) with gcc musl-dev
+  linux-headers libvterm-dev freetype-dev pkgconf, plus libpng-dev for the tests. Build with:
+  `gcc -O2 -o altos-term altos-term.c $(pkg-config --cflags --libs vterm freetype2) -lutil`
+- Do not upgrade or remove musl, busybox, zlib, dropbear or tmux without asking: they keep the phone reachable.
+- RAM is about 3.6 GB with 1.5 GB of compressed swap. Keep parallel builds to `-j2`.
+
+## Leftovers
+`/apex /app-staging /bootchart /local /misc /preloads /unencrypted` were made by Android on 2026-12-01. Harmless; ask the
+user before removing them. `resgid=1065` in the mount options is also left from Android.
+
+## Known gaps
+No disk encryption (the PIN only stops casual access: fastboot and the USB SSH key bypass it), no WPA3, calls/microphone/cameras untested, no audio calibration (ACDB) loaded, long-run heat and battery untested,
+Wi-Fi uses a fallback hardware address.

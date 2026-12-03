@@ -1,0 +1,6 @@
+#!/bin/sh
+# fake: never touches the modem. records what it was asked to send
+D=${S:?}
+t=$(cat); echo "$1|$2|$t" >> $D/sent; sleep 1
+[ -e $D/failnext ] && { echo 'not sent: roaming'; exit 1; }
+echo "out $(date +%s) $2 $(printf %s "$t" | od -An -tx1 | tr -d ' \n')" >> $D/st/messages; echo 'sent (1 part)'

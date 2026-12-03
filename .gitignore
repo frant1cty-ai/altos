@@ -1,0 +1,15 @@
+# Private: full partition backup (holds the IMEI and modem identity) and the phone's SSH keys. Never track these.
+/backup/
+/keys/
+# Bulky or reproducible: images, build roots, downloads, stock firmware pulled from the phone, archived phone copies
+/build/
+/downloads/
+/stock/
+/from-phone/
+# Anything that might hold a secret if it ever lands here
+*.credentials.json
+wpa.conf
+rmtfs*
+# Python caches
+__pycache__/
+*.pyc

@@ -1,0 +1,32 @@
+#!/bin/sh
+# AltOS stage 1: RAM-only, mounts/writes no phone partitions.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mount -t proc proc /proc; mount -t sysfs sysfs /sys
+mkdir -p /dev/pts /run /tmp /config; mdev -s
+mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /run; mount -t tmpfs tmpfs /tmp
+exec >/run/init.log 2>&1; set -x
+echo "altos: init" > /dev/kmsg; hostname altos
+ln -sf /proc/self/fd /dev/fd; chmod 666 /dev/null /dev/ptmx /dev/tty
+# visible sign of life
+( for i in 1 2 3 4; do for v in 0 200; do
+  for b in /sys/class/backlight/*/brightness /sys/class/leds/lcd-backlight/brightness; do [ -e $b ] && echo $v > $b; done; sleep 0.4
+  done; done ) &
+# failsafe: back to Android unless /run/keep exists
+( sleep 600; [ -e /run/keep ] || { echo "altos: failsafe reboot" > /dev/kmsg; reboot -f; } ) &
+ip link set lo up
+mount -t configfs none /config; G=/config/usb_gadget/g1
+mkdir -p $G; mkdir -p $G/strings/0x409; mkdir -p $G/configs/c.1; mkdir -p $G/configs/c.1/strings/0x409; mkdir -p $G/functions/ncm.usb0
+echo 0x1d6b > $G/idVendor; echo 0x0104 > $G/idProduct
+echo AltOS > $G/strings/0x409/manufacturer; echo AltOS-S62 > $G/strings/0x409/product; echo 1 > $G/strings/0x409/serialnumber
+echo ncm > $G/configs/c.1/strings/0x409/configuration
+echo 02:c1:a0:de:05:01 > $G/functions/ncm.usb0/host_addr; echo 02:c1:a0:de:05:02 > $G/functions/ncm.usb0/dev_addr
+ln -s $G/functions/ncm.usb0 $G/configs/c.1/
+echo a800000.dwc3 > $G/UDC
+I=$(cat $G/functions/ncm.usb0/ifname); case "$I" in ''|*%*|*unnamed*) I=usb0;; esac
+ip link set $I up; ip addr add 172.16.62.1/24 dev $I
+mkdir -p /var/lib/misc; touch /var/lib/misc/udhcpd.leases
+printf 'start 172.16.62.2\nend 172.16.62.2\ninterface %s\noption subnet 255.255.255.0\n' $I > /run/udhcpd.conf
+busybox-extras udhcpd -f /run/udhcpd.conf &
+dropbear -F -E -s -j -k &
+# keep the gadget bound if the USB controller appears late
+while :; do [ -n "$(cat $G/UDC)" ] || echo a800000.dwc3 > $G/UDC; sleep 5; done

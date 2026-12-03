@@ -1,0 +1,4 @@
+#!/bin/sh
+# texts-on: install the screen program with Texts. Takes effect at the next reboot; never restarts altos-term.
+set -e; cp -p /usr/bin/altos-term.texts /usr/bin/altos-term.new; cmp /usr/bin/altos-term.texts /usr/bin/altos-term.new; sync; mv /usr/bin/altos-term.new /usr/bin/altos-term; sync
+echo "Done: install the screen program with Texts. Now reboot with: altos-reboot"
