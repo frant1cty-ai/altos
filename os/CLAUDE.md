@@ -57,11 +57,12 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
   the lock. A missing PIN file means no lock; a damaged one must stay locked. The user can reset it over USB SSH.
 - While `ui != 0` nothing from the terminal may be drawn and no touch may reach it. Keep the tests for this passing, and
   when you change lock code, break it on purpose to prove a test fails.
-- Power off (menu) needs two taps 0.4 to 4 s apart, then sends SIGUSR2 to busybox init, which unmounts and powers off.
-  Do not make it one tap, and do not call `reboot(2)` directly from the terminal program. The menu must stay
+- Power off (home screen and Settings) needs two taps 0.4 to 4 s apart, then sends SIGUSR2 to busybox init, which unmounts and powers off.
+  Do not make it one tap, and do not call `reboot(2)` directly from the terminal program. Home and Settings must stay
   unreachable while locked.
 - Plugged in is detected from the battery status: `usb/online` stays 0 on a PC port.
-- `/var/lib/altos/ui.conf` holds `brightness sleep keyboard extra-row` (keyboard 0 phone, 1 terminal). Temperatures come from the `cpu*-usr` thermal zones.
+- `/var/lib/altos/ui.conf` holds `brightness sleep keyboard extra-row volume` (keyboard 0 phone, 1 terminal; volume 0-15).
+- The accent colour is purple (#9370DB, the ACR/ACG/ACB macros in altos-term.c); warnings are red. Temperatures come from the `cpu*-usr` thermal zones.
 - Test build flags: see `tools/uitest.sh`. Do not name a test variable `fails`: the program has one, and C merges them.
 
 - The home screen and settings are drawn only when `ui == 0` and act only on release of a touch that began after the last
@@ -105,5 +106,5 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
 user before removing them. `resgid=1065` in the mount options is also left from Android.
 
 ## Known gaps
-No disk encryption (the PIN only stops casual access: fastboot and the USB SSH key bypass it), no WPA3, calls/microphone/cameras untested, no audio calibration (ACDB) loaded, long-run heat and battery untested,
+No disk encryption (the PIN only stops casual access: fastboot and the USB SSH key bypass it), no WPA3, cameras untested, no speakerphone, VoLTE or emergency calls, MMS arrives as garbled text, no audio calibration (ACDB) loaded, long-run heat and battery untested,
 Wi-Fi uses a fallback hardware address.
