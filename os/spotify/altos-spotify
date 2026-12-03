@@ -1,0 +1,13 @@
+#!/bin/sh
+# Started by altos-term (Spotify tile). Opens ncspot jailed as uid 5002 in /opt/altos-spotify in tmux window "spotify",
+# or goes back to that window if it is open. Sound: only the playback device and the card's control (the jail refuses
+# mixer writes). altos-term talks to ncspot's socket only to pause it (calls, YouTube) and set its volume.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin; R=/opt/altos-spotify; [ -x $R/usr/bin/ncspot ] || exit 1
+tmux select-window -t main:spotify 2>/dev/null && exit 0
+cp /etc/resolv.conf $R/etc/resolv.conf 2>/dev/null
+mkdir -p $R/dev/snd
+for d in null:1:3 zero:1:5 random:1:8 urandom:1:9; do n=${d%%:*}; [ -c $R/dev/$n ] || mknod -m 666 $R/dev/$n c $(echo ${d#*:} | tr : ' '); done
+# minors change between boots
+for d in controlC0 pcmC0D0p; do [ -c /dev/snd/$d ] || continue; set -- $(stat -c '%t %T' /dev/snd/$d)
+  mknod -m 600 $R/dev/snd/.$d c $((0x$1)) $((0x$2)) 2>/dev/null || continue; chown 5002:5002 $R/dev/snd/.$d && mv -f $R/dev/snd/.$d $R/dev/snd/$d; done
+exec tmux -u new-window -S -n spotify "exec altos-jail 5002 $R /usr/bin/ncspot" </dev/null >/dev/null 2>&1

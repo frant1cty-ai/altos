@@ -13,3 +13,6 @@ rmtfs*
 # Python caches
 __pycache__/
 *.pyc
+# Spotify sign-in tokens (they live only on the phone)
+rspotify_token*.json
+credentials.json

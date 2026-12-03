@@ -47,6 +47,13 @@
 #ifndef OPEN_APP
 #define OPEN_APP(cmd) spawn(cmd)
 #endif
+#ifndef MUSIC_CMD
+#define MUSIC_CMD "exec /usr/bin/altos-spotify"
+#endif
+#ifndef MUSIC_SOCK /* ncspot's control socket inside the Spotify jail (uid MUSIC_UID) */
+#define MUSIC_SOCK "/opt/altos-spotify/run/altos-music/ncspot/ncspot.sock"
+#define MUSIC_UID 5002
+#endif
 #ifndef PHONE_SOCK
 #define PHONE_SOCK "/run/altos-phone.sock"
 #endif
@@ -77,8 +84,8 @@ static FT_Library ftl; static FT_Face face[2]; static int nface, base;
 static VTerm *vt; static VTermScreen *vs; static VTermPos cur; static int curvis = 1, dirty = 1;
 static int shift, ctrl, alt, sym, hidden, ui; /* ui: 0 normal, else a PIN screen (6: powering off) */
 enum { PG_APP, PG_HOME, PG_SET, PG_PHONE }; static int page = PG_HOME, pgen;
-enum { A_CLAUDE, A_PHONE, A_TEXTS, A_TUBE, A_TERM, A_WIFI, A_SET, A_LOCK, A_OFF, A_N }; /* home items */
-#define NT 7 /* home tiles */
+enum { A_CLAUDE, A_PHONE, A_TEXTS, A_TUBE, A_MUSIC, A_TERM, A_WIFI, A_SET, A_LOCK, A_OFF, A_N }; /* home items */
+#define NT 8 /* home tiles */
 enum { P_PAD = 0, P_DEL = 12, P_CALL, P_REC, P_N = P_REC + 3 }; /* phone page items: 12 keys, delete, call, 3 recent calls */
 /* calls, as reported by altos-phoned. cs: 0 no call, 1 a call is ringing in, 2 in a call. While cs != 0 the call screen
    replaces everything, even the lock screen, and only its buttons work. */
@@ -495,12 +502,36 @@ static void volbar(void) {
   for (int i = 0; i < 15; i++) rect(180 + i * 44, 18, 36, 22, i < vol ? ACR : 70, i < vol ? ACG : 68, i < vol ? ACB : 64);
   char b[16]; snprintf(b, 16, vol ? "%d/15" : "muted", vol); text(b, 180 + 15 * 44 + 16, 11, 200, 196, 186); dirty = 1;
 }
+/* ---- Spotify: ncspot runs jailed (os/altos-spotify) and takes one command per line on a Unix socket; on connect it first
+   sends one status line. We check the socket's owner is the music user, read at most one status line (bounded wait) and
+   send at most one short command. Nothing it sends is shown or kept. ---- */
+static long msync_until, msync_next; static int mcall; /* mcall: we paused the music for a call */
+enum { M_ALWAYS, M_IFPLAYING, M_IFPAUSED };
+static int mtalk(const char *cmd, int when) { /* returns -1 if not reachable, else 1 if it was playing, 0 if not */
+  int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0), st = -1; if (s < 0) return -1;
+  struct sockaddr_un a = {.sun_family = AF_UNIX}; snprintf(a.sun_path, sizeof a.sun_path, "%s", MUSIC_SOCK);
+  struct ucred c; socklen_t cl = sizeof c; char b[1024]; size_t n = 0;
+  if (connect(s, (void *)&a, sizeof a) || getsockopt(s, SOL_SOCKET, SO_PEERCRED, &c, &cl) || cl != sizeof c || c.uid != (uid_t)(MUSIC_UID)) goto out;
+  for (long end = now() + 100; n < sizeof b - 1 && !memchr(b, '\n', n);) { /* the status line, waiting at most 100 ms */
+    int left = (int)(end - now()); struct pollfd p = {s, POLLIN, 0}; if (left <= 0 || poll(&p, 1, left) <= 0) break;
+    ssize_t k = recv(s, b + n, sizeof b - 1 - n, MSG_DONTWAIT); if (k <= 0) break; n += k; }
+  b[n] = 0; { char *e = memchr(b, '\n', n); if (e) *e = 0; }
+  st = strstr(b, "{\"mode\":{\"Playing\"") == b;
+  int paused = strstr(b, "{\"mode\":{\"Paused\"") == b;
+  if (cmd && (when == M_ALWAYS || (when == M_IFPLAYING && st) || (when == M_IFPAUSED && paused))) send(s, cmd, strlen(cmd), MSG_DONTWAIT | MSG_NOSIGNAL);
+out: close(s); return st;
+}
+static int mvol(void) { char b[48]; snprintf(b, sizeof b, "voldown 100\nvolup %d\n", vol * 100 / 15); return mtalk(b, M_ALWAYS); }
+static void mtick(void) { /* after opening Spotify, give it our volume as soon as it listens (it starts at its own level) */
+  if (!msync_until || now() < msync_next) return; msync_next = now() + 1000;
+  if (mvol() >= 0 || now() > msync_until) msync_until = 0;
+}
 static void phsend(const char *m);
 static void volkey(int up) {
   if (ui == 6 || !on) return;
   if (cs == 1) { phsend("SILENCE"); last_in = now(); return; } /* a call ringing in: the buttons silence it */
   int n = vol + (up ? 1 : -1); if (n < 0) n = 0; if (n > 15) n = 15;
-  if (n != vol) { vol = n; saveui(); vsend(V_VOLUME, vol * 100 / 15); }
+  if (n != vol) { vol = n; saveui(); vsend(V_VOLUME, vol * 100 / 15); mvol(); }
   last_in = now(); if (!ui) { volshow = now() + 1500; volbar(); }
 }
 static void voltick(void) { if (volshow && now() > volshow) { volshow = 0; if (!ui && on) status(1); } }
@@ -519,7 +550,7 @@ __attribute__((unused)) static void spawn(const char *cmd) { /* run a command th
 }
 /* ---- home screen and settings. Drawn and handled only while unlocked (ui == 0); every action happens on release. ---- */
 #define WIFI_CMD "exec tmux new-window -S -n wifi 'wifi-connect; echo; echo Done. Tap Home at the top left.; read x'"
-static const char *tname[] = {"Claude", "Phone", "Texts", "YouTube", "Terminal", "Wi-Fi", "Settings"};
+static const char *tname[] = {"Claude", "Phone", "Texts", "YouTube", "Spotify", "Terminal", "Wi-Fi", "Settings"};
 static int box(int pg, int i, int *x, int *y, int *w, int *h) {
   if (pg == PG_HOME) { if (i < NT) { *x = 60 + i % 2 * 500; *y = 590 + i / 2 * 305; *w = 460; *h = 280; }
     else { *x = 60 + (i - NT) * 500; *y = 1880; *w = 460; *h = 160; } return i >= 0 && i < A_N; }
@@ -548,7 +579,7 @@ static void homeclock(void) {
   utext(a, W / 2, 300, 190, 240, 238, 230, 20, 20, 19, 0); utext(b, W / 2, 470, 44, 165, 160, 150, 20, 20, 19, 0); dirty = 1;
 }
 static void icon(int i, int cx, int cy, int fr, int fg, int fb_, int r, int g, int b) {
-  static const char *ic[] = {"\xe2\x9c\xbb", "\xe2\x98\x8e", "\xe2\x9c\x89", "\xe2\x96\xb6", ">_", "", "\xe2\x9a\x99"};
+  static const char *ic[] = {"\xe2\x9c\xbb", "\xe2\x98\x8e", "\xe2\x9c\x89", "\xe2\x96\xb6", "\xe2\x99\xab", ">_", "", "\xe2\x9a\x99"};
   if (i != A_WIFI) { utext(ic[i], cx, cy, i == A_TERM ? 90 : 110, fr, fg, fb_, r, g, b, 0); return; }
   for (int dy = -100; dy <= 0; dy++) for (int dx = -100; dx <= 100; dx++) { /* three arcs and a dot */
     int d = dx * dx + dy * dy, arc = abs(dx) <= -dy && ((d >= 34 * 34 && d <= 48 * 48) || (d >= 62 * 62 && d <= 76 * 76) || (d >= 90 * 90 && d <= 100 * 100));
@@ -681,7 +712,8 @@ static void phstate(void) { /* after a new report: switch screens when the call 
   if (!cs && was && cblank && !on) setpower(1); /* the call ended while its screen was off */
   if (cs != was) {
     cgen++; dropt();
-    if (cs && !was) { if (ui >= 2) { wipe(); explicit_bzero(pin1, sizeof pin1); msg[0] = 0; ui = 0; } vblock(); }
+    if (cs && !was) { if (ui >= 2) { wipe(); explicit_bzero(pin1, sizeof pin1); msg[0] = 0; ui = 0; } vblock(); if (mtalk("playpause\n", M_IFPLAYING) == 1) mcall = 1; }
+    if (!cs && was && mcall) { mcall = 0; mtalk("playpause\n", M_IFPAUSED); } /* the music we paused for the call goes on */
     if (cs == 1 && !on) setpower(1); /* a call ringing in always wakes the screen, whatever state came before */
     if (cs) { if (on) drawcall(1); } else { if (on) redraw(); if (!ui) vallow(); }
     status(1); return;
@@ -742,7 +774,8 @@ static void act(int i) {
   if (home) switch (i) {
     case A_CLAUDE: setpage(PG_APP); OPEN_APP("tmux select-window -t main:0 2>/dev/null || exec tmux new-window -t main:0 /usr/bin/altos-session"); return;
     case A_TEXTS: if (vsock >= 0) vsend(V_STOP, 0); setpage(PG_APP); OPEN_TEXTS(); return; /* the picture would cover it */
-    case A_TUBE: setpage(PG_APP); if (vsock < 0) vstart(); else OPEN_APP("exec tmux select-window -t main:youtube"); return;
+    case A_TUBE: mtalk("playpause\n", M_IFPLAYING); setpage(PG_APP); if (vsock < 0) vstart(); /* one player on the speaker at a time */ else OPEN_APP("exec tmux select-window -t main:youtube"); return;
+    case A_MUSIC: if (vsock >= 0) vsend(V_STOP, 0); setpage(PG_APP); OPEN_APP(MUSIC_CMD); msync_until = now() + 120000; msync_next = 0; mtick(); return;
     case A_TERM: setpage(PG_APP); OPEN_APP("exec tmux new-window -S -n shell 'exec bash -l'"); return;
     case A_WIFI: setpage(PG_APP); OPEN_APP(WIFI_CMD); return;
     case A_SET: setpage(PG_SET); return;
@@ -896,6 +929,7 @@ int main(int argc, char **argv) {
     offtick(); if (offt && a > 200) a = 200;
     voltick(); if (volshow && (a < 0 || a > 100)) a = 100;
     calltick(); if (conn_t && on && (a < 0 || a > 1000)) a = 1000;
+    mtick(); if (msync_until && (a < 0 || a > 1000)) a = 1000;
     if (dirty && on) a = 0;
     if (phfd < 0 && (a < 0 || a > 5000)) a = 5000;
     if (poll(p, 6, a) < 0) { if (errno != EINTR) break; continue; }

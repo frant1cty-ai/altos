@@ -1,0 +1,12 @@
+# ncspot settings for AltOS, installed as /opt/altos-spotify/home/music/.config/ncspot/config.toml
+# Straight to the speaker through ALSA (no PulseAudio); plughw converts the rate for the msm DSP, like YouTube's player.
+backend = "alsa"
+backend_device = "plughw:0,0"
+# 160 kbit/s: easy on mobile data and the CPU. 320 also works.
+bitrate = 160
+audio_cache = true
+audio_cache_size = 300
+gapless = true
+notify = false
+# never start playing on its own after a restart
+playback_state = "Paused"

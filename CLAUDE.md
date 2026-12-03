@@ -10,7 +10,7 @@ Read the safety rules before touching the phone.
 - Never write `modemst1/2` (p52, p53), `fsg` (p11), `fsc` (p48), `persist` (p54), `devinfo` (p36), `sec` (p45) or any
   bootloader partition (xbl, abl, tz, rpm, hyp, pmic, keymaster). Never change `/rmtfs` or the rmtfs options.
 - Never upload, print or commit `backup/` (it holds the phone's IMEI and modem identity), `keys/`, `/rmtfs`, the PIN file,
-  the Wi-Fi config or Claude's credentials. `.gitignore` keeps them out; keep it that way.
+  the Wi-Fi config, Claude's credentials or the phone's Spotify sign-in (`/opt/altos-spotify/home/music/.cache`). `.gitignore` keeps them out; keep it that way.
 - Never boot stock Android while AltOS is installed: its fstab marks userdata formattable, and on 2026-12-01 it tried to
   wipe it. If a recovery screen appears, choose nothing.
 - Flashing `boot_b` or `set_active` can clear slot b's "successful" mark in the partition table; after about 7 normal boots
@@ -46,7 +46,7 @@ into this repository was started and cancelled by the user: don't redo it unless
 
 Open, offered but not started: speakerphone (needs Android's ACDB echo-cancel calibration), contacts, in-call keypad and call
 volume, VoLTE (needs `imsdatadaemon` / an IMS data connection; Telus may not allow the model), emergency calling (plan given,
-not approved), MMS (arrives as a garbled text today; plan offered), Spotify (librespot clients, needs Premium; offered),
+not approved), MMS (arrives as a garbled text today; plan offered), Spotify (written, not yet installed: see below),
 Texts unread count on its tile, an on-screen Wi-Fi picker, removing Android's 7 leftover folders (`/apex /app-staging
 /bootchart /local /misc /preloads /unencrypted`), an off-PC copy of `backup/`, long-run heat and battery checks.
 
@@ -60,8 +60,12 @@ Texts unread count on its tile, an on-screen Wi-Fi picker, removing Android's 7 
 - Build roots (aarch64, run under qemu with `unshare -r --map-auto chroot`; they live in `build/`, which is not tracked):
   `build/cc.A6Txtb` (gcc, libvterm, freetype, alsa-lib-dev: altos-term, jail, phoned, ring, callpcm), `build/yt.MDCe`
   (mpv headers: altos-play), `build/player.2YPz` (a copy of the phone's `/opt/altos-video`).
+- Spotify (not installed yet): `unshare -r --map-auto sh tools/mkspotify.sh` builds `build/altos-spotify.tgz` (ncspot 1.5.1
+  from source with ALSA output, about an hour under qemu). Install: unpack to `/opt/altos-spotify`, `os/spotify/altos-spotify`
+  to `/usr/bin/`, plus the new `altos-term` and `altos-jail` (uid 5002 = music). Then open the tile and run
+  `sh tools/spotify-login.sh` (twice on first start). Needs Premium.
 - Tests: `unshare -r --map-auto sh tools/uitest.sh build/cc.A6Txtb`, then `sh tools/runui.sh build/ui.log 900`
-  (361 checks plus touch fuzzing); `python3 os/calls/test_phoned.py DIR` (simulated modem, 33 checks); the jail probe
+  (378 checks plus touch fuzzing); `python3 os/calls/test_phoned.py DIR` (simulated modem, 33 checks); the jail probe
   `os/tests/jailprobe.c` runs on the phone. Prove each lock rule by breaking a copy on purpose and seeing a test fail.
 - Sound (`/opt/altos-audio/step 1|2|route`): pause `pd-mapper` while loading `q6_pdr` and `q6_notifier`, or the audio
   drivers never see "Q6 is Up". The ALSA tools in `/opt/altos-audio/root` need `ALSA_CONFIG_DIR` and `ALSA_CONFIG_PATH`.

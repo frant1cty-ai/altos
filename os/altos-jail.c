@@ -49,6 +49,8 @@ int main(int c, char **v) {
   struct sock_fprog p = {sizeof f / sizeof f[0], f};
   if (!SKIP_SECCOMP && prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &p)) return die("seccomp");
   char *term = getenv("TERM"), t[64]; snprintf(t, 64, "TERM=%s", term ? term : "xterm-256color");
-  char *env[] = {"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/home/tube", "LANG=C.UTF-8", "USER=tube", "XDG_RUNTIME_DIR=/run/altos-play", t, 0};
+  int music = u == 5002; /* 5001 YouTube (/opt/altos-video), 5002 Spotify (/opt/altos-spotify) */
+  char *env[] = {"PATH=/usr/local/bin:/usr/bin:/bin", music ? "HOME=/home/music" : "HOME=/home/tube", "LANG=C.UTF-8", music ? "USER=music" : "USER=tube",
+                 music ? "XDG_RUNTIME_DIR=/run/altos-music" : "XDG_RUNTIME_DIR=/run/altos-play", t, 0};
   execve(v[3], v + 3, env); return die(v[3]);
 }

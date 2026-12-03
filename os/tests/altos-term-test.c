@@ -9,6 +9,9 @@ static int opened;
 #define OPEN_TEXTS() (opened++)
 static int napp; static char lastapp[256];
 #define OPEN_APP(c) (napp++, snprintf(lastapp, sizeof lastapp, "%s", c))
+static unsigned muid;
+#define MUSIC_SOCK "./music.sock"
+#define MUSIC_UID muid
 #define main altos_main
 #include "altos-term.c"
 #undef main
@@ -22,6 +25,14 @@ static void dn(int s,int c){find(c,&T[s].x,&T[s].y);tdown(&T[s]);}
 static void tap(int c){dn(0,c);tup(&T[0]);}
 #define CK0(n,c) do{int o_=!!(c);printf("%s %s\n",o_?"ok  ":"FAIL",n);if(!o_)tfail++;}while(0)
 static uint8_t *snap(void){uint8_t*p=malloc((size_t)ST*H);memcpy(p,fb,(size_t)ST*H);return p;}
+/* a stand-in for ncspot: on each connection it sends ./mstate as the status line, then logs what it is sent to ./music.log */
+static pid_t mserve(void){unlink(MUSIC_SOCK);int s=socket(AF_UNIX,SOCK_STREAM,0);struct sockaddr_un a={.sun_family=AF_UNIX};strcpy(a.sun_path,MUSIC_SOCK);if(bind(s,(void*)&a,sizeof a)||listen(s,8))return -1;
+ pid_t p=fork();if(p){close(s);return p;}signal(SIGPIPE,SIG_IGN);for(;;){int c=accept(s,0,0);if(c<0)continue;char st[2048]="";FILE*f=fopen("./mstate","r");if(f){if(!fgets(st,sizeof st,f))st[0]=0;fclose(f);}if(write(c,st,strlen(st))<0){}
+  char b[512];ssize_t k;while((k=read(c,b,sizeof b))>0){int l=open("./music.log",O_WRONLY|O_APPEND|O_CREAT,0600);if(write(l,b,k)<0){}close(l);}close(c);}}
+static void mstate(const char*m){FILE*f=fopen("./mstate.new","w");if(!strcmp(m,"Playing")||!strcmp(m,"Paused"))fprintf(f,"{\"mode\":{\"%s\":{\"secs\":1,\"nanos\":0}},\"playable\":null}\n",m);else fputs(m,f);fclose(f);rename("./mstate.new","./mstate");}
+static void mclear(void){unlink("./music.log");}
+static int mhas(const char*w){for(int i=0;i<100;i++){char b[2048]="";int d=open("./music.log",O_RDONLY);if(d>=0){ssize_t k=read(d,b,sizeof b-1);b[k<0?0:k]=0;close(d);}if(strstr(b,w))return 1;usleep(10000);}return 0;}
+static int mquiet(void){usleep(200000);struct stat t;return stat("./music.log",&t)&&errno==ENOENT;}
 int main(int ac_,char**av_){if(ac_&&!strcmp(av_[0],"altos-video")){FILE*f=0;char b[4096]="";for(int i=0;i<1024;i++)if(fcntl(i,F_GETFD)>=0){char t[16];snprintf(t,16,"%d ",i);strcat(b,t);}f=fopen("./fds2.new","w");fputs(b,f);fclose(f);rename("./fds2.new","./fds2");sleep(30);return 0;}setvbuf(stdout,0,_IOLBF,0);W=1080;H=2160;ST=4352;v.red.offset=0;v.green.offset=8;v.blue.offset=16;v.transp.offset=24;v.transp.length=8;fb=calloc(ST,H);
 FT_Init_FreeType(&ftl);const char*fp[]={"/usr/share/fonts/dejavu/DejaVuSansMono.ttf","/usr/share/fonts/dejavu/DejaVuSans.ttf"};for(int i=0;i<2;i++){FT_New_Face(ftl,fp[i],0,&face[nface]);FT_Set_Pixel_Sizes(face[nface++],0,29);}
 int asc=face[0]->size->metrics.ascender>>6,desc=-(face[0]->size->metrics.descender>>6);base=(CH-asc-desc)/2+asc;pipe2(pp,O_NONBLOCK);pty_fd=pp[1];
@@ -73,6 +84,18 @@ bar();CK("Home in the bar goes home",page==PG_HOME);shot("home.png");NOINPUT("ho
 napp=0;item(A_TERM);CK("Terminal opens a shell window",page==PG_APP&&napp==1&&strstr(lastapp,"new-window -S -n shell"));bar();
 item(A_CLAUDE);CK("Claude selects window 0",page==PG_APP&&strstr(lastapp,"main:0"));bar();
 item(A_WIFI);CK("Wi-Fi runs wifi-connect in a window",page==PG_APP&&strstr(lastapp,"wifi-connect"));bar();
+/* Spotify */
+muid=getuid();unlink(MUSIC_SOCK);mclear();napp=0;item(A_MUSIC);CK("Spotify opens its launcher",page==PG_APP&&napp==1&&strstr(lastapp,"altos-spotify"));CK("not listening yet: it keeps trying",msync_until>0);
+pid_t mp=mserve();mstate("Paused");{char w[40];snprintf(w,40,"voldown 100\nvolup %d\n",vol*100/15);msync_next=0;mtick();CK("once it listens it gets our volume",mhas(w)&&!msync_until);}bar();
+mclear();item(A_MUSIC);{char w[40];snprintf(w,40,"volup %d\n",vol*100/15);CK("opening it again sends the volume at once",mhas(w)&&!msync_until);}bar();
+mclear();{int v0=vol;volkey(v0>=15?0:1);char w[40];snprintf(w,40,"voldown 100\nvolup %d\n",vol*100/15);CK("volume buttons reach the music",mhas(w));volkey(v0>=15?1:0);volshow=0;}
+mstate("Playing");mclear();CK("a playing status is read",mtalk(0,M_ALWAYS)==1);mstate("Paused");CK("a paused one too",mtalk(0,M_ALWAYS)==0);
+mclear();CK("only when playing: not sent while paused",mtalk("playpause\n",M_IFPLAYING)==0&&mquiet());
+mstate("xx{\"mode\":{\"Playing\":{}}}\n");CK("Playing elsewhere in the line is not playing",mtalk(0,M_ALWAYS)==0);
+{char big[2100];memset(big,'A',2000);strcpy(big+2000,"{\"mode\":{\"Playing\"");mstate(big);CK("an endless line is not playing",mtalk(0,M_ALWAYS)==0);}
+mstate("Playing");muid=getuid()+1;mclear();CK("a socket owned by anyone else is refused and sent nothing",mtalk("playpause\n",M_ALWAYS)==-1&&mquiet());muid=getuid();
+mclear();item(A_TUBE);CK("YouTube pauses playing music first",mhas("playpause\n"));bar();vend();
+mstate("Paused");mclear();item(A_TUBE);CK("but leaves paused music alone",mquiet());bar();vend();
 {int x,y,w,h;box(PG_HOME,A_TERM,&x,&y,&w,&h);napp=0;T[0].x=x+20;T[0].y=y+20;tdown(&T[0]);T[0].y=y-100;tmove(&T[0]);tup(&T[0]);CK("sliding off a tile opens nothing",!napp&&page==PG_HOME);}
 item(A_SET);CK("Settings opens",page==PG_SET);shot("settings.png");
 {int ok=1;for(int i=0;i<S_N;i++){int x,y,w,h;box(PG_SET,i,&x,&y,&w,&h);if(itemat(x+w/2,y+h/2)!=i)ok=0;}CK("every settings row is where it is drawn",ok);}
@@ -279,6 +302,11 @@ SW("\033[?1000l\033[?1006l");TX(300,400);NOINPUT("no click if the program did no
  {int u0=ui;ui=6;uint8_t*a=snap();PHS("P 2 0\nC 6 2 2 3 -1 6045550005\n");uint8_t*b=snap();CK("powering off: a call draws nothing",!memcmp(a,b,(size_t)ST*H));free(a);free(b);PHS("P 2 0\n");ui=u0;cs=0;leave();}
  /* screen off during a connected call, and the ringer */
  unlink(PIN_FILE);ui=0;leave();setpage(PG_HOME);PHGOT();
+ mstate("Playing");mclear();PHS("P 0 0\nC 8 2 2 3 -1 6045550007\n");CK("music playing when a call rings in: paused",mhas("playpause\n")&&mcall);
+ mstate("Paused");mclear();PHS("P 0 0\n");CK("the call ends: the music goes on",mhas("playpause\n")&&!mcall);
+ mclear();PHS("P 0 0\nC 8 2 2 3 -1 6045550007\n");PHS("P 0 0\n");CK("music already paused: stays paused after the call",mquiet()&&!mcall);
+ mstate("Playing");mclear();PHS("P 0 0\nC 8 2 2 3 -1 6045550007\n");mstate("Playing");mclear();PHS("P 0 0\n");CK("music started again during the call is not toggled off",mquiet()&&!mcall);
+ PHGOT();
  PHS("P 0 0\nC 8 2 2 3 -1 6045550007\n");{int v0=vol;volkey(1);CK("volume button while ringing in: silences, volume unchanged",!strcmp(PHGOT(),"SILENCE")&&vol==v0);}
  conn_t=0;last_in=now()-60000;calltick();CK("a call ringing in never turns the screen off",on&&cs==1);
  PHS("P 0 0\nC 8 3 2 3 0 6045550007\n");CK("connected: timer starts",conn_t>0&&cs==2);last_in=now();calltick();CK("touched recently: screen stays on",on);
@@ -299,4 +327,4 @@ SW("\033[?1000l\033[?1006l");TX(300,400);NOINPUT("no click if the program did no
   CK("20,000 random touches during a call: never unlocked",!esc);CK("and only Answer, End or Mute were ever sent",!odd);}
  PHS("P 0 0\n");close(ph);phread();CK("service gone: no call",cs==0&&phfd<0);unlink(PIN_FILE);fails=0;until=0;ui=0;leave();setpage(PG_HOME);}
 int fl=open(TAP_FILE,O_RDWR|O_CREAT,0600);flock(fl,LOCK_EX);SW("\033[?1000h\033[?1006h");srand(1);strcpy(pin,"90817263");pinl=8;storepin();wipe();int esc=0,was=0;for(int i=0;i<FUZZ;i++){struct touch*t=&T[rand()%4];t->x=rand()%W;t->y=rand()%H;if(!t->down)tdown(t);else if(rand()%2)tmove(t);else tup(t);if(i%997==0)setpower(1);if(i%5000==0&&!ui)lock();if(was==1&&ui!=1)esc++;was=ui;if(!haspin())esc++;if(pwr>1)pwr=1;if(ui==6){ui=1;drawpin();}if(i%7==0){t->t-=500;ttick();}char b[4096];while(read(pp[0],b,4096)>0);}
-vend();CK("random touches never escaped the lock",!esc);unlink(PIN_FILE);printf("fuzz done, failed checks=%d\n",tfail);return tfail!=0;}
+vend();CK("random touches never escaped the lock",!esc);kill(mp,SIGKILL);waitpid(mp,0,0);unlink(MUSIC_SOCK);unlink(PIN_FILE);printf("fuzz done, failed checks=%d\n",tfail);return tfail!=0;}

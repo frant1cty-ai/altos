@@ -13,7 +13,7 @@ with an Alpine 3.24 (musl, busybox init) userland. There is no Android running.
 - The slot B "successful" mark lives in the partition table and must not be touched from here. Flashing boot_b or changing
   slots can clear it; after about 7 starts without it the phone falls back to Android. Only the PC session checks and sets it.
 - Never upload, print or commit `/rmtfs`, `/vendor/firmware_mnt`, `/etc/altos/wpa.conf`, `/etc/dropbear`,
-  `/root/.claude/.credentials.json` or `/root/.ssh`. `/rmtfs` contains this phone's modem identity.
+  `/root/.claude/.credentials.json`, `/root/.ssh` or `/opt/altos-spotify/home/music/.cache` (Spotify sign-in). `/rmtfs` contains this phone's modem identity.
 - Do not change `/rmtfs`, the `rmtfs` options, or anything that would make the modem use the real partitions.
 - Ask the user before: rebooting, opening network ports, removing packages, or changing the startup scripts below.
 
@@ -24,12 +24,13 @@ with an Alpine 3.24 (musl, busybox init) userland. There is no Android running.
 3. Shutdown: init runs `altos-down`, which stops every program, then makes / read-only. init runs its shutdown action
    BEFORE killing processes, so `altos-down` must do it. The CPU governor is set to `schedutil` in `altos-rc`.
 4. `altos-ui` runs `altos-term` (screen, home screen, settings, keyboards), which runs tmux session `main` with `altos-session`
-   (Claude) in window 0. Home tiles open tmux windows: Texts (`texts`), YouTube (`youtube`), Terminal (`shell`), Wi-Fi (`wifi`).
+   (Claude) in window 0. Home tiles open tmux windows: Texts (`texts`), YouTube (`youtube`), Spotify (`spotify`), Terminal (`shell`), Wi-Fi (`wifi`).
 
 | File on the phone | Source | Purpose |
 |---|---|---|
 | `/usr/bin/altos-term` | `os/altos-term.c` | Framebuffer terminal (libvterm, FreeType), home screen, settings page, phone-style and terminal keyboards, status bar, sleep timer, PIN lock, and the only drawer of video frames |
 | `/usr/bin/altos-video`, `/usr/sbin/altos-jail`, `/opt/altos-video` | `os/altos-video`, `os/altos-jail.c`, `os/altos-play.c` | YouTube: youtube-tui and libmpv run jailed as uid 5001 in `/opt/altos-video`; frames go to altos-term over a socket and sealed shared memory (`os/altos-video.h`). Plays through the speaker; the jail holds only the playback and control devices and its syscall filter refuses every mixer write |
+| `/usr/bin/altos-spotify`, `/opt/altos-spotify` | `os/spotify/`, `tools/mkspotify.sh` | Spotify: ncspot (built with ALSA output only) runs jailed as uid 5002 in `/opt/altos-spotify`, in tmux window `spotify`, keyboard only. altos-term uses its socket (`/opt/altos-spotify/run/altos-music/ncspot/ncspot.sock`, owner checked) only to pause it for calls and YouTube, resume after a call, and set its volume |
 | `/usr/sbin/altos-audio-up`, `/opt/altos-audio/step` | `os/altos-audio-up`, `os/altos-audio-step` | Speaker at startup: 28 vendor audio modules, audio processor (ADSP), routing |
 | `/usr/bin/altos-session`, `altos-ui` | `os/` | Gets online, runs `claude`, restarts it |
 | `/usr/sbin/altos-rc`, `altos-usb` | `os/` | System start, USB network and SSH (USB only, key only) |
@@ -83,6 +84,8 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
   Ringing: altos-phoned starts `/opt/altos-audio/altos-ring-run LEVEL` (chime on stream hw:0,1 + vibration) while a call rings
   in; volume buttons send SILENCE. 10 s into a connected call altos-term turns the screen off without locking.
   Never place test calls to numbers the user has not given you in this session, and never to emergency numbers.
+- Spotify needs Premium. Sign-in is OAuth: ncspot prints a link and waits on 127.0.0.1; the user signs in on the PC and
+  `tools/spotify-login.sh` (PC) hands the code over. Only one player can hold the speaker: Spotify and YouTube pause each other.
 - `texts-on`/`texts-off` (from the SMS work) install OLD terminal builds without video or the home screen. Do not run them.
 
 ## Changing things safely
