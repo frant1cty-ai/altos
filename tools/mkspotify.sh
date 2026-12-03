@@ -8,7 +8,8 @@
 set -e; V=1.5.1; A=downloads/alpine/alpine-minirootfs-3.24.4-aarch64.tar.gz; E="/usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin"
 TGT=aarch64-unknown-linux-musl; CT=aarch64-alpine-linux-musl
 for t in cargo rustup clang ld.lld; do command -v $t >/dev/null || { echo "missing on the PC: $t (rustup: https://rustup.rs; clang and lld from your package manager)"; exit 1; }; done
-rustup target add $TGT >/dev/null
+# use rustup's toolchain even if the system also has its own cargo (which would lack the aarch64 target)
+export PATH="$HOME/.cargo/bin:$PATH"
 # sha512 of GitHub's v1.5.1 archive, as pinned by Alpine's aports (community/ncspot/APKBUILD)
 SUM=e8a56ccb4349c0b14cad280075b9b1f0d105aeeaea537a234535afa1dd21c190f74a1de9edef1ea39bd65133fd17dde911aec452ddc69f3f05b1693bb9905918
 T=downloads/ncspot-$V.tar.gz; [ -f $T ] || curl -fL -o $T https://github.com/hrkfdn/ncspot/archive/v$V/ncspot-$V.tar.gz
@@ -20,6 +21,8 @@ chroot $S $E apk add --no-cache musl-dev gcc alsa-lib-dev openssl-dev 2>&1 | tai
 X=$(pwd)/build/xcc-$CT; printf '#!/bin/sh\nexec clang --target=%s --sysroot=%s -fuse-ld=lld "$@"\n' $CT $S > $X; chmod 755 $X
 # 2. compile on the host CPU
 W=$(mktemp -d build/spotsrc.XXXX); tar -xzf $T -C $W; cd $W/ncspot-$V
+# ncspot pins its Rust version (rust-toolchain.toml); add the aarch64 target to that toolchain, which rustup installs here
+rustup target add $TGT
 env CC_aarch64_unknown_linux_musl=$X AR_aarch64_unknown_linux_musl=$(command -v llvm-ar || command -v ar) CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=$X \
   CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static" \
   PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_SYSROOT_DIR=$S PKG_CONFIG_LIBDIR=$S/usr/lib/pkgconfig:$S/usr/share/pkgconfig \
