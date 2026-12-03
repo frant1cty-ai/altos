@@ -32,6 +32,13 @@ ck "marked read" 'grep -q "7838890001" st/read && [ $(stat -c %a st/read) = 600 
 echo "in $n 040b917238880900f10000622110909201000ae8329bfd4697d9ec37" >> st/messages; sleep 1.5; P | sed -n 5,8p | grep -q 27838890001 && echo "ok   arrival moves thread to top by itself" || { echo FAIL arrival; f=1; }; shot unread
 $O resize-window -x 60 -y 58; sleep .6; has "hidden keyboard size" "Texts"; $O resize-window -x 60 -y 10; sleep .5; has "tiny size survives" "Too small"; $O resize-window -x 60 -y 36; sleep .5; has "back to size" "Texts"
 ck "second copy refused" '! $S/root/ui/t-texts </dev/null >/dev/null 2>&1'
+# picture messages: a saved group message (as altos-mms writes it) and an announcement still waiting to download
+mkdir -p -m700 st/mms/6b1-ab-0; printf 'dir in\nwho 2505550123, 6045550188\nfrom +16045550188\nto +17785550100\nto +12505550123\npart 1.jpg image/jpeg 3000\n' > st/mms/6b1-ab-0/meta; printf 'group hello' > st/mms/6b1-ab-0/text
+echo "mms $n 6b1-ab-0" >> st/messages; sleep 1.5; has "group thread listed" "2505550123, 6045550188"
+echo "in $n 400b912105550591f9000462213030731000540605040b8423f0010603beaf848c829854582d39008d92891a8018ea2b31323530353535303139392f545950453d504c4d4e008a808e02870788058103093a8083687474703a2f2f6d6d73632e746573742f7800" >> st/messages; sleep 1.5
+has "waiting picture message shown in its own thread" "Picture message (34 KB)"; no "announcement is not garbage" "mmsc.test"; shot mms-list
+row=$(P | grep -nF "2505550123, 6045550188" | head -1 | cut -d: -f1); tap $row 20; has "group bubble names the sender" "+16045550188:"; has "photo shown" "[Photo, 3 KB]"; no "group can be answered" "no number to reply"; shot mms-thread
+ty 'hi all'; tap 34 55 1.7; ck "group reply goes to everyone" 'grep -qF "send|2505550123, 6045550188|hi all" sent'; tap 2 4
 # junk input
 i=0; while [ $i -lt 60 ]; do head -c 400 /dev/urandom | tr -d '\023\003\033' > junk; tmux -L tout load-buffer junk; $O paste-buffer -r; tap $((i%36+1)) $((i*7%47+13)) .02; i=$((i+1)); done; sleep 1
 ck "survives junk" '! grep -q exit err'
