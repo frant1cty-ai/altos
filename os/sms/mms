@@ -1,0 +1,9 @@
+#!/bin/sh
+# mms: picture and group messages.  mms send NUMBER[,NUMBER...] [-m TEXT] PHOTO...   mms fetch: download waiting ones
+# Received ones show in "sms" and in Texts, with their files under /var/lib/altos/sms/mms. Log: /var/log/altos-mms.log
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+case "$1" in
+  send) shift; exec altos-mms send "$@" ;;
+  fetch) altos-mms fetch 2>&1 | tee -a /var/log/altos-mms.log ;;
+  *) sed -n 2,3p "$0" | cut -c3-; exit 2 ;;
+esac

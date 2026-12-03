@@ -1,6 +1,10 @@
 // altos-sms: text messages over QMI WMS / QRTR.  altos-sms listen PORT | send PORT NUMBER (text on stdin) | list [N]
 // A received message is written and fsynced BEFORE it is acknowledged, so the network resends anything not saved.
 // Text from outside is untrusted: control characters never reach the screen, all decoding is bounds checked.
+// Picture and group messages (MMS): a WAP push announces them; altos-mms downloads them into STORE/mms. Here they are only shown.
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -21,6 +25,10 @@ extern char **environ;
 #define STORE "/var/lib/altos/sms"
 #endif
 #define MAXPDU 400
+#ifndef MMSCMD
+#define MMSCMD "/usr/sbin/altos-mms"
+#endif
+#define WHOLEN 200
 static const uint16_t gsm[128]={'@',0xA3,'$',0xA5,0xE8,0xE9,0xF9,0xEC,0xF2,0xC7,'\n',0xD8,0xF8,'\r',0xC5,0xE5,
  0x394,'_',0x3A6,0x393,0x39B,0x3A9,0x3A0,0x3A8,0x3A3,0x398,0x39E,0,0xC6,0xE6,0xDF,0xC9,
  ' ','!','"','#',0xA4,'%','&','\'','(',')','*','+',',','-','.','/','0','1','2','3','4','5','6','7','8','9',':',';','<','=','>','?',
@@ -28,7 +36,7 @@ static const uint16_t gsm[128]={'@',0xA3,'$',0xA5,0xE8,0xE9,0xF9,0xEC,0xF2,0xC7,
  0xBF,'a','b','c','d','e','f','g','h','i','j','k','l','m','n','o','p','q','r','s','t','u','v','w','x','y','z',0xE4,0xF6,0xF1,0xFC,0xE0};
 static const uint16_t ext[][2]={{0x0A,'\f'},{0x14,'^'},{0x28,'{'},{0x29,'}'},{0x2F,'\\'},{0x3C,'['},{0x3D,'~'},{0x3E,']'},{0x40,'|'},{0x65,0x20AC}};
 #define NEXT ((int)(sizeof ext/sizeof *ext))
-struct msg { int in; long t; char who[48]; char text[1024]; int ref,total,seq,ok; };
+struct msg { int in; long t; char who[WHOLEN]; char text[1024]; int ref,total,seq,ok,push,binn; uint8_t bin[160]; char mms[40]; };
 struct buf { char *p; int n,cap; };
 // one code point, made safe for a terminal: no C0/C1 controls, no bidi or invisible format controls
 static void put(struct buf *b,uint32_t c){
@@ -43,6 +51,7 @@ static int septet(const uint8_t *d,int len,int i){ int o=i*7,by=o/8,sh=o%8; if(b
 static void text7(struct buf *b,const uint8_t *d,int len,int from,int to){ int esc=0;
   for(int i=from;i<to;i++){ int s=septet(d,len,i); if(s<0) return; if(esc){ int c='?'; for(int k=0;k<NEXT;k++) if(ext[k][0]==s) c=ext[k][1]; put(b,c); esc=0; } else if(s==27) esc=1; else put(b,gsm[s]); } }
 static void textu(struct buf *b,const uint8_t *d,int n){ for(int i=0;i+1<n;i+=2){ uint32_t c=d[i]<<8|d[i+1]; if(c>=0xD800&&c<0xDC00&&i+3<n){ uint32_t l=d[i+2]<<8|d[i+3]; if(l>=0xDC00&&l<0xE000){ c=0x10000+((c-0xD800)<<10)+(l-0xDC00); i+=2; } } put(b,c); } }
+#include "mms.h"
 static int bcd(uint8_t x){ return (x&15)*10+(x>>4); }
 // SMS-DELIVER without the service centre address. 0 if it is a readable message.
 static int decode(const uint8_t *d,int n,struct msg *m){
@@ -59,11 +68,12 @@ static int decode(const uint8_t *d,int n,struct msg *m){
   int kind; if((dcs&0x80)==0){ if(dcs&0x20) return -1; kind=(dcs>>2)&3; } else if((dcs&0xF0)==0xF0) kind=(dcs&4)?1:0; else if((dcs&0xF0)==0xE0) kind=2; else kind=0;
   if(d[0]&0x40){ if(ul<1||u[0]+1>ul) return -1; h=u[0]+1;
     for(int i=1;i+2<=h;){ int id=u[i],l=u[i+1]; if(i+2+l>h) break;
-      if(id==0&&l==3){ m->ref=u[i+2]; m->total=u[i+3]; m->seq=u[i+4]; } if(id==8&&l==4){ m->ref=256+(u[i+2]<<8|u[i+3]); m->total=u[i+4]; m->seq=u[i+5]; } i+=2+l; }
+      if(id==0&&l==3){ m->ref=u[i+2]; m->total=u[i+3]; m->seq=u[i+4]; } if(id==8&&l==4){ m->ref=256+(u[i+2]<<8|u[i+3]); m->total=u[i+4]; m->seq=u[i+5]; } if(id==5&&l==4&&(u[i+2]<<8|u[i+3])==MMS_PUSH_PORT) m->push=1; i+=2+l; }
     if(m->total<1||m->seq<1||m->seq>m->total) m->total=m->seq=1; }
   struct buf b={m->text,0,sizeof m->text};
   if(kind==0) text7(&b,u,ul,(h*8+6)/7,udl);
-  else { int e=udl<ul?udl:ul; if(kind==2) textu(&b,u+h,e-h); else if(e>h) for(int i=h;i<e;i++) put(&b,u[i]<128?u[i]:'?'); }
+  else { int e=udl<ul?udl:ul; if(kind==2) textu(&b,u+h,e-h); else if(m->push){ int k=e-h; if(k>(int)sizeof m->bin) k=sizeof m->bin; if(k>0){ memcpy(m->bin,u+h,k); m->binn=k; } } else if(e>h) for(int i=h;i<e;i++) put(&b,u[i]<128?u[i]:'?'); }
+  if(m->push&&kind!=1) m->push=0;
   m->ok=1; return 0; }
 // UTF-8 in, -1 on bad input
 static int utf8(const char *s,uint32_t *o,int max){ int n=0; const uint8_t *p=(const void*)s;
@@ -95,9 +105,49 @@ static int save(const char *kind,const char *num,const uint8_t *d,int n){
   if(end>0&&pread(fd,&last,1,end-1)==1&&last!='\n') bad=write(fd,"\n",1)!=1;
   if(!bad) bad=write(fd,line,k)!=k; if(!bad) bad=fsync(fd)!=0; if(close(fd)) bad=1;
   int dd=open(STORE,O_RDONLY|O_DIRECTORY|O_CLOEXEC); if(dd>=0){ if(fsync(dd)) bad=1; close(dd); } return bad?-1:0; }
+// ---- picture messages ----
+static int mmsname(const char *n){ size_t k=strlen(n); return k>0&&k<40&&strspn(n,"0123456789abcdef-")==k; }
+__attribute__((unused)) static int samenum(const char *a,const char *b){ char x[WHOLEN],y[WHOLEN]; const char *p=a+(*a=='+'),*q=b+(*b=='+'); size_t m=strlen(p),n=strlen(q);
+  snprintf(x,sizeof x,"%s",m>=10&&strspn(p,"0123456789")==m?p+m-10:a); snprintf(y,sizeof y,"%s",n>=10&&strspn(q,"0123456789")==n?q+n-10:b); return !strcmp(x,y); }
+// what altos-mms wrote: STORE/mms/NAME/meta (one "key value" per line) and STORE/mms/NAME/text
+static int mmsload(const char *name,struct msg *m){ char p[200],l[600]; if(!mmsname(name)) return -1; snprintf(p,sizeof p,STORE "/mms/%s/meta",name); FILE *f=fopen(p,"re"); if(!f) return -1;
+  char from[WHOLEN]="",subj[200]="",att[600]=""; int ak=0,photos=0,dir=-1; m->total=m->seq=1; snprintf(m->mms,sizeof m->mms,"%s",name);
+  while(fgets(l,sizeof l,f)){ l[strcspn(l,"\n")]=0; char *v=strchr(l,' '); if(!v) continue; *v++=0; struct buf w={0,0,0};
+    if(!strcmp(l,"dir")) dir=!strcmp(v,"in")?1:!strcmp(v,"out")?0:-1;
+    else if(!strcmp(l,"who")){ w=(struct buf){m->who,0,WHOLEN}; m->who[0]=0; tou8(&w,(uint8_t*)v,strlen(v),106); }
+    else if(!strcmp(l,"from")){ w=(struct buf){from,0,WHOLEN}; from[0]=0; tou8(&w,(uint8_t*)v,strlen(v),106); }
+    else if(!strcmp(l,"subject")){ w=(struct buf){subj,0,sizeof subj}; subj[0]=0; tou8(&w,(uint8_t*)v,strlen(v),106); }
+    else if(!strcmp(l,"part")){ char file[80],type[64]; long z; if(sscanf(v,"%79s %63s %ld",file,type,&z)!=3) continue;
+      if(!strncmp(type,"image/",6)){ photos++; if(ak<500) ak+=snprintf(att+ak,sizeof att-ak,"\n[Photo, %ld KB]",(z+1023)/1024); }
+      else if(strcmp(type,"text/plain")&&strcmp(type,"application/smil")&&ak<500){ char t[64]; struct buf tb={t,0,sizeof t}; t[0]=0; tou8(&tb,(uint8_t*)type,strlen(type),106); ak+=snprintf(att+ak,sizeof att-ak,"\n[Attachment %s, %ld KB]",t,(z+1023)/1024); } } }
+  fclose(f); if(dir<0||!m->who[0]) return -1; m->in=dir; (void)photos;
+  struct buf b={m->text,0,sizeof m->text-sizeof att}; m->text[0]=0;
+  if(m->in&&strchr(m->who,',')&&from[0]){ for(char *c=from;*c;c++) put(&b,(uint8_t)*c); put(&b,':'); put(&b,'\n'); }
+  if(subj[0]){ for(char *c=subj;*c;c++) put(&b,(uint8_t)*c); put(&b,'\n'); }
+  snprintf(p,sizeof p,STORE "/mms/%s/text",name); f=fopen(p,"re"); if(f){ static char t[900]; int n=fread(t,1,sizeof t,f); fclose(f); tou8(&b,(uint8_t*)t,n,106); }
+  while(b.n&&m->text[b.n-1]=='\n') m->text[--b.n]=0;
+  snprintf(m->text+b.n,sizeof m->text-b.n,"%s",b.n?att:att+(*att=='\n')); m->ok=1; return 0; }
+// the newest state altos-mms recorded for a message: 1 saved, 2 not yet (why in st), 0 nothing yet
+static int mmsstate(const char *txid,char *st,int max){ FILE *f=fopen(STORE "/mms/index","re"); int r=0; char l[400]; st[0]=0; if(!f) return 0;
+  while(fgets(l,sizeof l,f)){ l[strcspn(l,"\n")]=0; char *a=strchr(l,' '); if(!a) continue; *a++=0; if(strcmp(l,txid)) continue; char *b=strchr(a,' '); if(b) *b++=0;
+    if(!strcmp(a,"done")||!strcmp(a,"acked")) r=1; else { r=2; struct buf w={st,0,max}; st[0]=0; tou8(&w,(uint8_t*)(b?b:a),strlen(b?b:a),106); } }
+  fclose(f); return r; }
+#define SAME(i,j) (a[i].in&&a[j].in&&a[i].total>1&&a[i].total==a[j].total&&a[i].ref==a[j].ref&&!strcmp(a[i].who,a[j].who)&&labs(a[i].t-a[j].t)<86400)
+// a WAP push, all its parts joined: hidden once the picture message it announces is saved, otherwise a short note
+static int pushview(struct msg *a,int n,int i,char *who,char *text,int tmax){ static uint8_t d[8*160]; int k=0;
+  snprintf(who,WHOLEN,"%s",a[i].who);
+  for(int q=1;q<=a[i].total;q++){ int hit=-1; if(a[i].total==1) hit=i; else for(int j=i;j<n;j++) if(SAME(i,j)&&a[j].seq==q){ hit=j; break; }
+    if(hit<0||k+a[hit].binn>(int)sizeof d){ snprintf(text,tmax,"Picture message (part missing)"); return 0; } memcpy(d+k,a[hit].bin,a[hit].binn); k+=a[hit].binn; }
+  const uint8_t *b; int bn; static struct mms m;
+  if(wappush(d,k,&b,&bn)||mmsdecode(b,bn,&m)||m.type!=MMS_NOTIFICATION||!m.txid[0]){ snprintf(text,tmax,"[a service message that cannot be shown]"); return 0; }
+  if(m.from[0]) snprintf(who,WHOLEN,"%s",m.from);
+  char st[200]; int s=mmsstate(m.txid,st,sizeof st); if(s==1) return 1;
+  char z[32]=""; if(m.size>0) snprintf(z,sizeof z," (%ld KB)",(m.size+1023)/1024);
+  snprintf(text,tmax,"Picture message%s: %s",z,s==2?st:"waiting to download"); return 0; }
 static int parse(char *l,struct msg *m){ memset(m,0,sizeof *m); uint8_t d[4000]; char *e; l[strcspn(l,"\n")]=0;
   if(!strncmp(l,"in ",3)){ strtol(l+3,&e,10); if(*e!=' ') return -1; int n=unhex(e+1,d,MAXPDU); return n<0?-1:decode(d,n,m); }
   if(!strncmp(l,"out ",4)){ m->t=strtol(l+4,&e,10); if(*e!=' ') return -1; char *h=strchr(++e,' '); if(!h) return -1; *h++=0; struct buf w={m->who,0,sizeof m->who}; for(char *c=e;*c;c++) put(&w,(uint8_t)*c); int n=unhex(h,d,sizeof d-1); if(n<0) return -1; d[n]=0; uint32_t c[1300]; int k=utf8((char*)d,c,1300); struct buf b={m->text,0,sizeof m->text}; for(int i=0;i<k;i++) put(&b,c[i]); m->total=m->seq=1; m->ok=1; return 0; }
+  if(!strncmp(l,"mms ",4)){ m->t=strtol(l+4,&e,10); if(*e!=' ') return -1; return mmsload(e+1,m); }
   return -1; }
 static int list(int want,FILE *o){ FILE *f=fopen(STORE "/messages","r"); if(!f){ fputs("no messages\n",o); return 0; }
   struct msg *a=0; int n=0,cap=0,bad=0; char *l=0; size_t z=0; char **raw=0;
@@ -107,12 +157,13 @@ static int list(int want,FILE *o){ FILE *f=fopen(STORE "/messages","r"); if(!f){
     int dup=0; char *pa=strchr(copy+3,' '); if(a[n].in) for(int i=n-1;i>=0&&i>n-200;i--) if(a[i].in&&pa&&strchr(raw[i]+3,' ')&&!strcmp(strchr(raw[i]+3,' '),pa)) dup=1;
     if(dup){ free(copy); continue; } raw[n++]=copy; }
   fclose(f); int *first=calloc(n+1,sizeof *first),k=0; if(!first) return 1;
-  #define SAME(i,j) (a[i].in&&a[j].in&&a[i].total>1&&a[i].total==a[j].total&&a[i].ref==a[j].ref&&!strcmp(a[i].who,a[j].who)&&labs(a[i].t-a[j].t)<86400)
   for(int i=0;i<n;i++){ int seen=0; for(int j=0;j<i;j++) if(SAME(i,j)) seen=1; if(!seen) first[k++]=i; }
   for(int x=k>want?k-want:0;x<k;x++){ int i=first[x]; time_t t=a[i].t; struct tm tm; char ts[32]=""; if(localtime_r(&t,&tm)) strftime(ts,sizeof ts,"%b %d %H:%M",&tm);
+    if(a[i].push){ static char pw[WHOLEN],pt[1024]; if(pushview(a,n,i,pw,pt,sizeof pt)) continue; fprintf(o,"%s from %s\n  %s\n",ts,pw,pt); continue; }
     fprintf(o,"%s %s %s\n  ",ts,a[i].in?"from":"to",a[i].who);
     for(int q=1;q<=a[i].total;q++){ int hit=-1; if(a[i].total==1) hit=i; else for(int j=i;j<n;j++) if(SAME(i,j)&&a[j].seq==q){ hit=j; break; }
-      if(hit<0) fputs("[part missing]",o); else for(char *c=a[hit].text;*c;c++){ fputc(*c,o); if(*c=='\n') fputs("  ",o); } } fputc('\n',o); }
+      if(hit<0) fputs("[part missing]",o); else for(char *c=a[hit].text;*c;c++){ fputc(*c,o); if(*c=='\n') fputs("  ",o); } } fputc('\n',o);
+    if(a[i].mms[0]){ char p[200],l[600]; snprintf(p,sizeof p,STORE "/mms/%s/meta",a[i].mms); FILE *f=fopen(p,"re"); if(f){ while(fgets(l,sizeof l,f)){ char file[80],type[64]; if(sscanf(l,"part %79s %63s",file,type)==2&&strcmp(type,"application/smil")&&mmsname(a[i].mms)&&strspn(file,"0123456789abcdefghijklmnopqrstuvwxyz.")==strlen(file)) fprintf(o,"  file: " STORE "/mms/%s/%s\n",a[i].mms,file); } fclose(f); } } }
   if(!k) fputs("no messages\n",o);
   if(bad) fprintf(o,"(%d stored entries are not readable texts)\n",bad); return 0; }
 #ifndef TEST
@@ -127,7 +178,12 @@ static int post(uint16_t id){ uint8_t m[720]; txn++; m[0]=0;m[1]=txn;m[2]=txn>>8
 static int pkt(int ms){ struct pollfd p={s,POLLIN,0}; if(poll(&p,1,ms)<=0) return 0; struct sq f; socklen_t l=sizeof f; rn=recvfrom(s,rx,sizeof rx,0,(void*)&f,&l); if(rn<7||l<sizeof f||f.node!=to.node||f.port!=to.port) return 0; return 1; }
 static int failed(void){ int n; uint8_t *r=get(2,&n); if(!r||n<4) return -1; return (r[0]|r[1]<<8)?(r[2]|r[3]<<8):0; }
 static int reply(uint16_t id,int ms){ for(int i=0;i<ms/500&&!quit_;i++) if(pkt(500)&&rx[0]==2&&(rx[1]|rx[2]<<8)==txn&&(rx[3]|rx[4]<<8)==id) return failed(); return -2; }
-static void note(void){ char *a[]={"tmux","display-message","-d","8000","New text message. Type: sms",0}; pid_t p; if(!posix_spawnp(&p,"tmux",0,0,a,environ)) waitpid(p,0,0); }
+static void note(const char *what){ char *a[]={"tmux","display-message","-d","8000",(char*)what,0}; pid_t p; if(!posix_spawnp(&p,"tmux",0,0,a,environ)) waitpid(p,0,0); }
+// altos-mms downloads it in its own session; its output goes to the log
+static void fetch(void){ posix_spawn_file_actions_t fa; posix_spawnattr_t at; pid_t p; char *a[]={MMSCMD,"fetch",0};
+  if(access(MMSCMD,X_OK)) return; posix_spawn_file_actions_init(&fa); posix_spawnattr_init(&at); posix_spawnattr_setflags(&at,POSIX_SPAWN_SETSID);
+  posix_spawn_file_actions_addopen(&fa,0,"/dev/null",O_RDONLY,0); posix_spawn_file_actions_addopen(&fa,1,"/var/log/altos-mms.log",O_WRONLY|O_APPEND|O_CREAT,0600); posix_spawn_file_actions_adddup2(&fa,1,2);
+  if(posix_spawn(&p,MMSCMD,&fa,&at,a,environ)) puts("could not start altos-mms"); posix_spawn_file_actions_destroy(&fa); posix_spawnattr_destroy(&at); }
 static int event(void){ int n; uint8_t *d=get(0x11,&n);
   if(!d){ if(get(0x10,&n)) puts("a message was stored on the SIM (class 2); not read"); return 0; }
   if(n<8) return 0;
@@ -137,11 +193,12 @@ static int event(void){ int n; uint8_t *d=get(0x11,&n);
   if(big||save("in","",pdu,len)){ puts("could not save a message; not acknowledged"); return 1; }
   printf("saved a message, format %d, %d bytes, ims %d\n",fmt,len,ims);
   if(!noack){ uint8_t a[6]; memcpy(a,tid,4); a[4]=1; a[5]=1; tlv(1,a,6); if(i) tlv(0x12,&ims,1); if(post(0x0037)) puts("acknowledge failed"); }
-  struct msg x; if(fmt!=6||!decode(pdu,len,&x)) note();
+  struct msg x; int ok=fmt==6&&!decode(pdu,len,&x);
+  if(ok&&x.push){ note("New picture message. Downloading it over mobile data"); fetch(); } else if(fmt!=6||ok) note("New text message. Type: sms");
   return 0; }
 static int listen_(void){ uint8_t one=1; tlv(0x10,&one,1); if(post(1)||reply(1,10000)){ puts("could not turn on reports"); return 1; }
   uint8_t want=1; (void)want; puts("listening"); time_t last=time(0); int miss=0; struct timespec a; clock_gettime(CLOCK_MONOTONIC,&a); last=a.tv_sec;
-  while(!quit_){ if(pkt(30000)){ int id=rx[3]|rx[4]<<8; if(rx[0]==4&&id==1) event(); else if(rx[0]==2&&id==0x37){ int e=failed(); if(e) printf("acknowledge error %d\n",e); } else if(rx[0]==2&&id==0x33) miss=0; }
+  while(!quit_){ while(waitpid(-1,0,WNOHANG)>0){} if(pkt(30000)){ int id=rx[3]|rx[4]<<8; if(rx[0]==4&&id==1) event(); else if(rx[0]==2&&id==0x37){ int e=failed(); if(e) printf("acknowledge error %d\n",e); } else if(rx[0]==2&&id==0x33) miss=0; }
     // is the modem service still there?
     clock_gettime(CLOCK_MONOTONIC,&a); if(a.tv_sec-last>=300){ last=a.tv_sec; if(miss>=1){ puts("modem stopped answering"); return 1; } miss++; if(post(0x33)){ puts("modem service is gone"); return 1; } } }
   return 0; }

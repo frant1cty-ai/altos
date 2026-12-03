@@ -37,6 +37,19 @@ Installed on the phone and confirmed working by the user:
   `/var/lib/altos/audio-start` keeps sound off if a start ever crashed). YouTube plays with sound in a jail
   (uid 5001; its seccomp filter refuses mixer writes).
 - Texts and mobile data: written by the phone's Claude (`os/sms`, `os/mobile-data`).
+
+Written and tested here, NOT installed on the phone yet (2026-12-03):
+- MMS (picture and group messages), `os/sms/altos-mms.c` + `os/sms/mms.h`. `altos-sms` saves the WAP push text (port 2948)
+  as before, then starts `altos-mms fetch`, which downloads the message over mobile data (`--interface rmnet_data0`, Telus
+  proxy 74.49.0.18:80, MMSC http://aws.telus.com/mms/wapenc; overrides in `/etc/altos/mms.conf`, see `os/sms/mms.conf`),
+  saves it in `/var/lib/altos/sms/mms/NAME/` plus an `mms TIME NAME` line in `messages`, and only then sends the
+  notify-response. `altos-data` reruns the fetch whenever data connects; nothing happens while roaming (`sms home`).
+  Sending: `mms send N[,N...] [-m TEXT] PHOTO...` (JPEG/PNG/GIF) and `sms send N,N text` for groups. Texts shows group
+  threads ("2505550123, 6045550188", everyone but this phone), photo labels, and answers groups. Viewing photos on the
+  screen is not done: `sms` prints their file paths. Unverified on the real network: whether profile 1's APN carries MMS.
+  Tests: `python3 os/sms/test_mms.py DIR` (57 checks: fake carrier via a fake curl, hostile input, codec fuzzing), and
+  `os/tests/altos-texts-drive.sh` has group/picture checks. Install needs `altos-sms`, `altos-texts`, `altos-mms`, `sms`,
+  `mms`, `altos-data`; they are plain C/sh with no libraries beyond libc and curl (already installed).
 - Calls (Telus SIM, modem profile Telus_Canada): `altos-phoned` and the `phone` command (`os/calls`). Calls fall back to
   3G (CSFB); VoLTE does not work. Two-way audio (earpiece + microphone 1), ringtone (`altos-ring` on `hw:0,1`) and
   vibration, missed-call count. Emergency numbers are refused on purpose.
@@ -46,7 +59,7 @@ into this repository was started and cancelled by the user: don't redo it unless
 
 Open, offered but not started: speakerphone (needs Android's ACDB echo-cancel calibration), contacts, in-call keypad and call
 volume, VoLTE (needs `imsdatadaemon` / an IMS data connection; Telus may not allow the model), emergency calling (plan given,
-not approved), MMS (arrives as a garbled text today; plan offered), Spotify (written, not yet installed: see below),
+not approved), MMS (written, see above; not installed), Spotify (written, not yet installed: see below),
 Texts unread count on its tile, an on-screen Wi-Fi picker, removing Android's 7 leftover folders (`/apex /app-staging
 /bootchart /local /misc /preloads /unencrypted`), an off-PC copy of `backup/`, long-run heat and battery checks.
 
@@ -57,11 +70,13 @@ Texts unread count on its tile, an on-screen Wi-Fi picker, removing Android's 7 
 - Install pattern: tar the files to a `mktemp` folder on the phone, check `sha256sum -c`, keep the old file as `.good`,
   `cp` to `X.new` then `mv`, `sync`, reboot. After boot check: `phone list`, `dmesg | grep altos-audio:`, and that only
   `altos-term` holds the touchscreen.
-- Build roots (aarch64, run under qemu with `unshare -r --map-auto chroot`; they live in `build/`, which is not tracked):
+- Build for the phone with a cross compiler (aarch64 musl), not under qemu: the user's choice from 2026-12-03. The SMS/MMS
+  programs need only libc, e.g. `aarch64-linux-musl-gcc -O2 -o altos-mms os/sms/altos-mms.c`.
+  Programs that need Alpine libraries (ALSA, OpenSSL) use an Alpine aarch64 root as the sysroot for clang + lld, with only
+  apk run in it: `tools/mkspotify.sh` is the pattern.
+- Older build roots (aarch64, run under qemu with `unshare -r --map-auto chroot`; they live in `build/`, which is not tracked):
   `build/cc.A6Txtb` (gcc, libvterm, freetype, alsa-lib-dev: altos-term, jail, phoned, ring, callpcm), `build/yt.MDCe`
   (mpv headers: altos-play), `build/player.2YPz` (a copy of the phone's `/opt/altos-video`).
-- Compile on the PC's own CPU for aarch64 (cross-compile), not under qemu: the user's rule from 2026-12-02. The aarch64
-  roots are only for apk and quick checks. `tools/mkspotify.sh` is the pattern (clang wrapper with an Alpine sysroot).
 - Spotify (not installed yet): `unshare -r --map-auto sh tools/mkspotify.sh` builds `build/altos-spotify.tgz` (ncspot 1.5.1
   from source with ALSA output, cross-compiled; needs rustup, clang and lld on the PC). Install: unpack to `/opt/altos-spotify`, `os/spotify/altos-spotify`
   to `/usr/bin/`, plus the new `altos-term` and `altos-jail` (uid 5002 = music). Then open the tile and run
