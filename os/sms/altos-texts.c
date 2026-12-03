@@ -13,6 +13,21 @@
 #ifndef SMSCMD
 #define SMSCMD "/usr/bin/sms"
 #endif
+#ifndef JAIL
+#define JAIL "/usr/sbin/altos-jail"
+#endif
+#ifndef PHOTO_ROOT
+#define PHOTO_ROOT "/opt/altos-photo" /* holds only the static decoder; it runs there as uid 5003 */
+#endif
+#ifndef PHOTO_DIR
+#define PHOTO_DIR "/run" /* altos-term shows PHOTO_DIR/altos-photo when it appears */
+#endif
+#define PHOTO_W 1080
+#define PHOTO_H 2026
+#define STR_(x) #x
+#define STR(x) STR_(x)
+#define PHOTO_W_S STR(PHOTO_W)
+#define PHOTO_H_S STR(PHOTO_H)
 #ifndef TAPFILE
 #define TAPFILE "/run/altos-tap"
 #endif
@@ -22,7 +37,7 @@
 enum { BG=0x141413, BAR=0x262523, KEY=0x3a3936, ACC=0xd97757, FG=0xeae6de, DIM=0x9a958a, RED=0xf06e5a, WHITE=0xffffff };
 struct cell { uint32_t c[3]; int w,fg,bg,bold; };
 static struct cell G[MAXR][MAXC]; static int R=36,C=60;
-struct item { int in,line; long t; char who[WHOLEN]; char *text; };
+struct item { int in,line; long t; char who[WHOLEN]; char *text; char mms[40]; };
 static struct item *M; static int NM;
 struct thread { char key[WHOLEN],who[WHOLEN]; int last,unread; };
 static struct thread *H; static int NH;
@@ -63,7 +78,7 @@ static int load(void){ // 1 if anything changed. Same rules as "altos-sms list":
     // a picture message announcement: hidden once altos-mms has saved the message, otherwise a note in its sender's thread
     if(a[i].push){ static char pw[WHOLEN],pt[1024]; int last=ln[i]; for(int j=i+1;j<n;j++) if(SAME(i,j)){ used[j]=1; if(ln[j]>last) last=ln[j]; }
       if(pushview(a,n,i,pw,pt,sizeof pt)) continue; struct item *m=&M[NM++]; m->in=1; m->t=a[i].t; m->line=last; snprintf(m->who,WHOLEN,"%s",pw); m->text=strdup(pt); if(!m->text) exit(1); continue; }
-    struct item *m=&M[NM++]; m->in=a[i].in; m->t=a[i].t; m->line=ln[i]; snprintf(m->who,WHOLEN,"%s",a[i].who);
+    struct item *m=&M[NM++]; m->in=a[i].in; m->t=a[i].t; m->line=ln[i]; snprintf(m->who,WHOLEN,"%s",a[i].who); snprintf(m->mms,sizeof m->mms,"%s",a[i].mms);
     char *b=malloc((size_t)a[i].total*1030+1); if(!b) exit(1); int k=0;
     for(int q=1;q<=a[i].total;q++){ int hit=-1; if(a[i].total==1) hit=i; else for(int j=i;j<n;j++) if(SAME(i,j)&&a[j].seq==q){ if(hit<0) hit=j; used[j]=1; if(ln[j]>m->line) m->line=ln[j]; }
       k+=sprintf(b+k,"%s",hit<0?"[part missing]":a[hit].text); } m->text=b; }
@@ -74,7 +89,7 @@ static int load(void){ // 1 if anything changed. Same rules as "altos-sms list":
 
 // ---- drawing: everything goes into G, then out in one write ----
 struct zone { int r0,r1,c0,c1,act,arg; }; static struct zone Z[MAXR+8]; static int NZ;
-enum { A_NONE, A_CLOSE, A_NEW, A_OPEN, A_BACK, A_SEND, A_TO, A_TEXT };
+enum { A_NONE, A_CLOSE, A_NEW, A_OPEN, A_BACK, A_SEND, A_TO, A_TEXT, A_PHOTO };
 static void zone(int r0,int r1,int c0,int c1,int act,int arg){ if(NZ<MAXR+8) Z[NZ++]=(struct zone){r0,r1,c0,c1,act,arg}; }
 static void fill(int r0,int r1,int c0,int c1,int bg){ for(int r=r0<0?0:r0;r<r1&&r<R;r++) for(int c=c0<0?0:c0;c<c1&&c<C;c++) G[r][c]=(struct cell){{' ',0,0},1,FG,bg,0}; }
 static void band(int r,int c0,int c1,uint32_t ch,int fg,int bg){ if(r>=0&&r<R) for(int c=c0<0?0:c0;c<c1&&c<C;c++) G[r][c]=(struct cell){{ch,0,0},1,fg,bg,0}; }
@@ -121,11 +136,13 @@ static void drawthread(void){ struct thread *t=thread(cur_key); const char *who=
   // rows of the conversation, counted from the bottom up, so only what is near the screen is laid out
   int y=bot+scroll_,total=0; long nextt=0; 
   for(int i=NM-1;i>=0;i--){ char k[WHOLEN]; mkkey(M[i].who,k); if(strcmp(k,cur_key)) continue; struct item *m=&M[i]; size_t z=strlen(m->text)+1; uint32_t *u=malloc(z*sizeof *u); if(!u) return; int n=dec(m->text,u,z),w=C-14,nl=0,wide=1,nx;
-    for(int j=0;;j=nx){ int e=wrap(u,n,j,w,&nx),x=0; for(int q=j;q<e;q++) x+=width(u[q]); if(x>wide) wide=x; nl++; if(nx>=n) break; }
+    for(int j=0;;j=nx){ int e=wrap(u,n,j,w,&nx),x=0; for(int q=j;q<e;q++) x+=width(u[q]); if(m->mms[0]&&e-j>=8&&u[j]=='['&&u[j+1]=='P'&&u[j+2]=='h') x+=12; if(x>wide) wide=x; nl++; if(nx>=n) break; }
     int tm=!nextt||nextt-m->t>300||m->t-nextt>300; nextt=m->t; int h=nl+2+tm; y-=h; total+=h;
     if(y<bot&&y+h>top){ int c0=m->in?1:C-wide-3,c1=c0+wide+2,col=m->in?KEY:ACC; // clip by drawing row by row
       if(y>=top&&y<bot) band(y,c0,c1,0x2584,col,BG);
-      int r=y+1; for(int j=0,q=0;q<nl;q++,r++,j=nx){ int e=wrap(u,n,j,w,&nx); if(r>=top&&r<bot){ fill(r,r+1,c0,c1,col); int x=c0+1; for(int g=j;g<e;g++) x+=putc_(r,x,c1,u[g],m->in?FG:WHITE,0); } }
+      int r=y+1,pk=0; for(int j=0,q=0;q<nl;q++,r++,j=nx){ int e=wrap(u,n,j,w,&nx); int ph=m->mms[0]&&e-j>=8&&u[j]=='['&&u[j+1]=='P'&&u[j+2]=='h'&&u[j+3]=='o'&&u[j+4]=='t'&&u[j+5]=='o'&&u[j+6]==',';
+        if(r>=top&&r<bot){ fill(r,r+1,c0,c1,col); int x=c0+1; for(int g=j;g<e;g++) x+=putc_(r,x,c1,u[g],m->in?FG:WHITE,ph); if(ph){ zone(r,r+1,c0,c1,A_PHOTO,i*64+(pk<63?pk:63)); x+=putc_(r,x,c1,' ',FG,0); for(const char *t="tap to view";*t;t++) x+=putc_(r,x,C,(uint8_t)*t,m->in?DIM:WHITE,0); } }
+        if(ph) pk++; }
       if(r>=top&&r<bot) band(r,c0,c1,0x2580,col,BG); r++;
       if(tm&&r>=top&&r<bot){ char s[40]; when(m->t,s,1); puts_(r,m->in?2:C-2-(int)strlen(s),C,s,DIM,0); } }
     free(u); }
@@ -159,6 +176,19 @@ static int reap(void){ if(!spid) return 0; int st; pid_t p=waitpid(spid,&st,WNOH
   else { note_(d,1,*b?b:"Not sent: the send command stopped. It may or may not have gone out."); snprintf(lmsg,160,"A text to %s was not confirmed sent",sto); }
   return 1; }
 
+// ---- photos: decoded by altos-photo in a jail (it sees only the picture on stdin), shown by altos-term ----
+static void photo(int item,int k){ if(item<0||item>=NM||!M[item].mms[0]||!mmsname(M[item].mms)) return; struct draft *d=draft(cur_key);
+  char p[300],l[600],file[80]="",f2[80],type[64]; int n=0; snprintf(p,sizeof p,STORE "/mms/%s/meta",M[item].mms); FILE *f=fopen(p,"re");
+  if(f){ while(fgets(l,sizeof l,f)) if(sscanf(l,"part %79s %63s",f2,type)==2&&!strncmp(type,"image/",6)&&n++==k){ snprintf(file,sizeof file,"%s",f2); break; } fclose(f); }
+  if(!file[0]||strspn(file,"0123456789abcdefghijklmnopqrstuvwxyz.")!=strlen(file)||file[0]=='.'){ note_(d,1,"This photo is not on the phone"); return; }
+  snprintf(p,sizeof p,STORE "/mms/%s/%s",M[item].mms,file); int in=open(p,O_RDONLY|O_CLOEXEC|O_NOFOLLOW),out=-1,ok=0;
+  if(in>=0){ unlink(PHOTO_DIR "/altos-photo.new"); out=open(PHOTO_DIR "/altos-photo.new",O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600); }
+  if(in>=0&&out>=0){ pid_t c=fork();
+    if(!c){ int nul=open("/dev/null",O_RDWR); dup2(in,0); dup2(out,1); dup2(nul,2); setsid(); execl(JAIL,"altos-jail","5003",PHOTO_ROOT,"/altos-photo",PHOTO_W_S,PHOTO_H_S,(char*)0); _exit(127); }
+    if(c>0){ int st=0; long end=ms()+15000; pid_t w=0; while((w=waitpid(c,&st,WNOHANG))==0&&ms()<end) usleep(20000); if(!w){ kill(c,SIGKILL); waitpid(c,&st,0); }
+      struct stat t; ok=w==c&&WIFEXITED(st)&&!WEXITSTATUS(st)&&!fstat(out,&t)&&t.st_size>12; } }
+  if(in>=0) close(in); if(out>=0) close(out);
+  if(ok&&!rename(PHOTO_DIR "/altos-photo.new",PHOTO_DIR "/altos-photo")) d->note[0]=0; else { unlink(PHOTO_DIR "/altos-photo.new"); note_(d,1,"Could not open this photo"); } }
 // ---- input ----
 static void ins(struct draft *d,uint32_t c,int max){ if(d->n>=max) return; memmove(d->t+d->cur+1,d->t+d->cur,(d->n-d->cur)*4); d->t[d->cur++]=c; d->n++; d->note[0]=0; }
 static void del(struct draft *d){ if(!d->cur) return; memmove(d->t+d->cur-1,d->t+d->cur,(d->n-d->cur)*4); d->cur--; d->n--; d->note[0]=0; }
@@ -167,7 +197,7 @@ static void go(int v){ view=v; scroll_=0; focus_to=v==NEW; lmsg[0]=0; }
 static void back(void){ if(view!=LIST){ go(LIST); return; } if(spid) snprintf(lmsg,160,"Still sending, one moment"); else stop_=1; }
 static void act(int a,int arg){ switch(a){ case A_CLOSE: case A_BACK: back(); break; case A_NEW: go(NEW); break;
   case A_OPEN: if(arg<NH){ snprintf(cur_key,WHOLEN,"%s",H[arg].key); go(THREAD); markread(cur_key); } break;
-  case A_SEND: send_now(); break; case A_TO: focus_to=1; break; case A_TEXT: focus_to=0; break; } }
+  case A_SEND: send_now(); break; case A_TO: focus_to=1; break; case A_TEXT: focus_to=0; break; case A_PHOTO: if(view==THREAD) photo(arg/64,arg%64); break; } }
 static void mouse(int b,int x,int y,int press){ static long last; static int lv=-1; if(b==64||b==65){ if(view==LIST) scroll_+=b==65?1:-1; else scroll_+=b==64?2:-2; if(scroll_>maxscroll) scroll_=maxscroll; if(scroll_<0) scroll_=0; return; }
   if(b||!press) return;
   if(lv!=view&&ms()-last<350) return; // the second half of a double tap must not hit the next screen

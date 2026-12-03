@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/inotify.h>
 #include "altos-video.h"
 #include <unistd.h>
 #include <vterm.h>
@@ -44,6 +45,10 @@
 #ifndef VIDEO_CMD
 #define VIDEO_CMD "/usr/bin/altos-video"
 #endif
+#ifndef PHOTO_DIR
+#define PHOTO_DIR "/run" /* altos-texts leaves a photo it decoded (in a jail) here, root only */
+#endif
+#define PHOTO_NAME "altos-photo"
 #ifndef OPEN_APP
 #define OPEN_APP(cmd) spawn(cmd)
 #endif
@@ -150,8 +155,10 @@ static int special(uint32_t c, int x, int y, int r, int g, int b) {
 static int x0(void) { return (W - COLS * CW) / 2; }
 /* ---- video: the player never touches the screen; frames are drawn here and only when vmay() ---- */
 static int vsock = -1, vshow, vrate, vhot; static pid_t vpid; static uint8_t *vmem; static uint32_t vepoch; static long vsec;
-static int vmay(void) { return vsock >= 0 && ui == 0 && on && page == PG_APP && !cs; }
+static int pshow; /* a photo from Texts covers the app page; see "photos" below */
+static int vmay(void) { return vsock >= 0 && ui == 0 && on && page == PG_APP && !cs && !pshow; }
 static void cell(int row, int col) {
+  if (pshow) return; /* under the photo */
   if (vshow && TOPY + row * CH < TOPY + VH) return; /* under the picture */
   if (ui || page != PG_APP || cs) return; /* nothing from the terminal may show on the lock screen, home, settings or a call */
   VTermScreenCell c; VTermPos p = {row, col};
@@ -308,7 +315,7 @@ static void drawrow(int r, int x0_, int x1_) {
   for (int i = 0; i < n; i++) { int a = W * acc / tot; acc += K(r, i)->w; int b = W * acc / tot; if (b > x0_ && a < x1_) drawkey(K(r, i), a, y, b - a, rh(r), 0); }
 }
 static void drawkb(void) {
-  gen++; dirty = 1; if (hidden || ui || page != PG_APP || cs) return;
+  gen++; dirty = 1; if (hidden || ui || page != PG_APP || cs || pshow) return;
   rect(0, KBY, W, H - KBY, KBG(!kbmode));
   for (int r = first(); r < nrow(); r++) drawrow(r, 0, W);
 }
@@ -322,7 +329,7 @@ static void kbarea(int x0_, int x1_, int y0, int y1) {
 }
 /* The enlarged key is drawn above the key, over the row above or the bottom of the terminal. */
 static void popup(struct touch *t, int c) {
-  if (ui || page != PG_APP || cs) return;
+  if (ui || page != PG_APP || cs || pshow) return;
   if (c >= 'a' && c <= 'z' && shift) c -= 32;
   int kh = rh(rowat(t->ky)), w = kbmode ? 124 : t->kw + 36, h = kbmode ? kh - 4 : kh + 10, x = t->kx + t->kw / 2 - w / 2, y = t->ky - h;
   if (x < 0) x = 0; if (x + w > W) x = W - w;
@@ -331,7 +338,7 @@ static void popup(struct touch *t, int c) {
   t->big = 1; t->px = x; t->py = y; t->pw = w; dirty = 1;
 }
 static void unpop(struct touch *t) {
-  if (t->gen != gen || !t->k || hidden || ui || page != PG_APP || cs) { t->big = 0; return; }
+  if (t->gen != gen || !t->k || hidden || ui || page != PG_APP || cs || pshow) { t->big = 0; return; }
   drawkey(t->k, t->kx, t->ky, t->kw, rh(rowat(t->ky)), 0); dirty = 1;
   if (!t->big) return;
   t->big = 0; kbarea(t->px, t->px + t->pw, t->py, t->ky);
@@ -445,12 +452,45 @@ static int idle(void) { /* sleep timer; returns the longest the poll may wait */
   if (left <= 8000) { if (!dimmed) { light(bright < 20 ? bright : bright / 4 > 10 ? bright / 4 : 10); dimmed = 1; } } else if (dimmed) { light(bright); dimmed = 0; }
   long w = left > 8000 ? left - 8000 : left; return w < 5000 ? (w < 20 ? 20 : (int)w) : 5000;
 }
+/* ---- photos: altos-texts decodes a picture message in a jail (altos-photo, uid 5003) and renames the result to
+   PHOTO_DIR/PHOTO_NAME: "AP01", width, height (uint32, little endian), then RGBX rows. It is shown only on the app page,
+   unlocked, screen on, no call, and only if it arrives while that is so. Any tap below the bar closes it; anything that
+   hides the video (lock, screen off, home, a call) drops it. The file is root's, read once and removed. ---- */
+static int pino = -1; static uint32_t *pimg; static int pw_, ph_;
+static void pdrop(void) { free(pimg); pimg = 0; pshow = 0; }
+static void pdraw(void) {
+  if (!pshow || ui || !on || page != PG_APP || cs) return;
+  rect(0, TOPY - 6, W, H - TOPY + 6, 0, 0, 0); status(1);
+  int ax = (W - pw_) / 2, ay = TOPY + (H - TOPY - 70 - ph_) / 2; if (ay < TOPY) ay = TOPY; uint32_t al = v.transp.length ? 255u << v.transp.offset : 0;
+  for (int y = 0; y < ph_ && ay + y < H; y++) { uint32_t *d = (uint32_t *)(fb + (size_t)(ay + y) * ST) + ax; const uint8_t *q = (const uint8_t *)(pimg + (size_t)y * pw_);
+    for (int x = 0; x < pw_; x++) d[x] = px(q[4 * x], q[4 * x + 1], q[4 * x + 2]) | al; }
+  utext("Tap to close", W / 2, H - 40, 30, 154, 149, 138, 0, 0, 0, 0); dirty = 1;
+}
+static void phclose(void) { pdrop(); redraw(); vallow(); }
+static void pload(void) {
+  int d = open(PHOTO_DIR "/" PHOTO_NAME, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK); struct stat st; uint32_t h[3]; uint32_t *img = 0;
+  if (d < 0) return;
+  unlink(PHOTO_DIR "/" PHOTO_NAME);
+  if (fstat(d, &st) || !S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & 077) || read(d, h, 12) != 12 || memcmp(h, "AP01", 4)) goto out;
+  if (h[1] < 1 || h[1] > (uint32_t)W || h[2] < 1 || h[2] > (uint32_t)(H - TOPY - 70) || st.st_size != 12 + (off_t)h[1] * h[2] * 4) goto out;
+  if (ui || !on || page != PG_APP || cs) goto out; /* only while the app page is really on screen */
+  size_t n = (size_t)h[1] * h[2] * 4; if (!(img = malloc(n))) goto out;
+  for (size_t k = 0; k < n;) { ssize_t r = read(d, (uint8_t *)img + k, n - k); if (r <= 0) goto out; k += r; }
+  pdrop(); vblock(); pimg = img; img = 0; pw_ = h[1]; ph_ = h[2]; pshow = 1; dropt(); pdraw();
+out: free(img); close(d);
+}
+static void pnotify(void) { /* bounded: one read of events, then at most one load */
+  char b[4096] __attribute__((aligned(8))); ssize_t n = read(pino, b, sizeof b); int hit = 0;
+  for (ssize_t i = 0; n > 0 && i + (ssize_t)sizeof(struct inotify_event) <= n;) { struct inotify_event *e = (void *)(b + i);
+    if (e->len && !strcmp(e->name, PHOTO_NAME)) hit = 1; i += sizeof *e + e->len; }
+  if (hit) pload();
+}
 static void vsend(uint32_t type, uint32_t a) { struct vmsg m = {VMAGIC, type, a, vepoch}; if (vsock >= 0) send(vsock, &m, sizeof m, MSG_DONTWAIT | MSG_NOSIGNAL); }
-static void vredraw(void) { if (ui || !on || page != PG_APP || cs) return; rect(0, TOPY - 6, W, VH + 12, 20, 20, 19); status(1); VTermRect r = {0, ROWS, 0, COLS}; vterm_screen_flush_damage(vs); damage(r, 0); }
+static void vredraw(void) { if (ui || !on || page != PG_APP || cs || pshow) return; rect(0, TOPY - 6, W, VH + 12, 20, 20, 19); status(1); VTermRect r = {0, ROWS, 0, COLS}; vterm_screen_flush_damage(vs); damage(r, 0); }
 static void vhide(void) { if (vshow) { vshow = 0; vredraw(); } }
 static void vdrain(void) { char b[64]; for (int i = 0; i < 256 && vsock >= 0 && recv(vsock, b, sizeof b, MSG_DONTWAIT | MSG_TRUNC) > 0; i++); }
 /* Called whenever the picture must vanish (lock, screen off, power off). Old frames carry an old epoch and are dropped. */
-static void vblock(void) { if (vsock < 0) return; vshow = 0; vepoch++; vsend(V_PAUSE, 0); vdrain(); }
+static void vblock(void) { pdrop(); if (vsock < 0) return; vshow = 0; vepoch++; vsend(V_PAUSE, 0); vdrain(); }
 static void vallow(void) { if (vmay()) vsend(V_EPOCH, 0); }
 static void vend(void) {
   if (vsock < 0) return;
@@ -754,7 +794,8 @@ static void redraw(void) {
   if (ui) { if (ui != 6) drawpin(); return; }
   if (cs) { drawcall(1); return; }
   rect(0, 0, W, H, 20, 20, 19); status(1);
-  if (page == PG_APP) { VTermRect all = {0, ROWS, 0, COLS}; vterm_screen_flush_damage(vs); damage(all, 0); drawkb(); }
+  if (page == PG_APP && pshow) pdraw();
+  else if (page == PG_APP) { VTermRect all = {0, ROWS, 0, COLS}; vterm_screen_flush_damage(vs); damage(all, 0); drawkb(); }
   else if (page == PG_PHONE) { for (int i = 0; i < P_N; i++) drawphitem(i, 0); drawnumber(); }
   else { if (page == PG_SET) utext("Settings", 60, 150, 60, 240, 238, 230, 20, 20, 19, 1); for (int i = 0; i <= S_OFF; i++) drawitem(i, 0); }
   dirty = 1;
@@ -840,6 +881,7 @@ static void tdown(struct touch *t) {
   t->down = 1; t->text = t->moved = t->done = t->big = 0; t->k = 0; t->sp = t->x; t->t = now();
   if (t->y < TOPY) { t->done = 1; if (page != PG_HOME && t->x < 300) setpage(PG_HOME); else if (page == PG_APP && hidden) relayout(0); return; } /* the bar */
   if (page != PG_APP) { pgdown(t); return; }
+  if (pshow) { t->k = 0; t->text = 5; t->done = 1; return; } /* on the photo: nothing reaches the terminal */
   if (vhit(t->x, t->y)) { t->k = 0; t->text = 2; t->sp = t->x; return; } /* on the picture: nothing reaches the terminal */
   if (!(t->k = hit(t->x, t->y, &t->kx, &t->ky, &t->kw))) { t->text = 1; t->sp = t->y; return; }
   if (ischar(t->k)) { show(t); return; }
@@ -847,7 +889,7 @@ static void tdown(struct touch *t) {
   int c = t->k->c; if (c != K_SYM && c != K_SYM2 && c != K_KBD && c != K_HIDE && c != K_SHIFT && c != K_CTRL && c != K_ALT && !ui && on && page == PG_APP) show(t); else t->gen = -1;
 }
 static void tmove(struct touch *t) {
-  if (t->text == 4) return;
+  if (t->text == 4 || t->text == 5) return;
   if (t->text == 3) { pgmove(t); return; }
   if (t->text == 2) { if (abs(t->x - t->sp) > 60) t->moved = 1; return; }
   if (t->text) { /* drag on the text = scroll wheel */
@@ -876,6 +918,7 @@ static int wanttaps(void) { int d = open(TAP_FILE, O_RDONLY | O_CLOEXEC); if (d 
 static void sendtap(struct touch *t) { if (t->y < TOPY || t->x < x0()) return; int r = (t->y - TOPY) / CH, c = (t->x - x0()) / CW; if (r >= ROWS || c >= COLS) return; vterm_mouse_move(vt, r, c, 0); vterm_mouse_button(vt, 1, 1, 0); vterm_mouse_button(vt, 1, 0, 0); }
 static void tup(struct touch *t) {
   if (t->text == 4) { callup(t); t->down = t->text = 0; t->k = 0; return; }
+  if (t->text == 5) { if (pshow && !ui && on && !cs && page == PG_APP) phclose(); t->down = t->text = 0; t->k = 0; return; }
   if (t->text == 3) { pgup(t); t->down = t->text = 0; t->k = 0; return; }
   if (t->text == 2) { if (vshow && !ui && on) { if (t->moved) vsend(V_SEEK, 1000 + (t->x - t->sp) / 12); else if (t->x > W - 84 && t->y < TOPY + 60) { vsend(V_STOP, 0); vhide(); } else vsend(V_TOGGLE, 0); } t->down = t->text = 0; t->k = 0; return; }
   if (t->text && !t->moved && !t->done && !hidden && on && !ui && wanttaps()) sendtap(t);
@@ -918,13 +961,14 @@ int main(int argc, char **argv) {
   fcntl(pty_fd, F_SETFL, O_NONBLOCK); fcntl(pty_fd, F_SETFD, FD_CLOEXEC); signal(SIGTERM, onsig); signal(SIGINT, onsig); signal(SIGPIPE, SIG_IGN);
   fprintf(stderr, "altos-term %dx%d cells, touch fd %d, power fd %d\n", COLS, ROWS, tfd, pfd);
   vterm_screen_reset(vs, 1);
+  pino = inotify_init1(IN_NONBLOCK | IN_CLOEXEC); if (pino >= 0 && inotify_add_watch(pino, PHOTO_DIR, IN_MOVED_TO | IN_ONLYDIR) < 0) { close(pino); pino = -1; }
   fails = rdint(FAIL_FILE, 0); if (fails < 0) fails = 99; penalty(); redraw(); lock(); /* start locked if a PIN is set */
   ioctl(fbd, FBIOBLANK, FB_BLANK_UNBLANK); light(bright); last_in = now(); long nextst = 0;
   int slot = 0, tid[10]; for (int i = 0; i < 10; i++) tid[i] = -1;
   while (!quit) {
     if (dirty && on) { v.yoffset = 0; v.activate = FB_ACTIVATE_VBL; ioctl(fbd, FBIOPAN_DISPLAY, &v); dirty = 0; }
     phconnect();
-    struct pollfd p[6] = {{pty_fd, POLLIN, 0}, {tfd, POLLIN, 0}, {pfd, POLLIN, 0}, {vsock, POLLIN, 0}, {gfd, POLLIN, 0}, {phfd, POLLIN, 0}};
+    struct pollfd p[7] = {{pty_fd, POLLIN, 0}, {tfd, POLLIN, 0}, {pfd, POLLIN, 0}, {vsock, POLLIN, 0}, {gfd, POLLIN, 0}, {phfd, POLLIN, 0}, {pino, POLLIN, 0}};
     int a = ttick(), b_ = idle(); if (a < 0 || b_ < a) a = b_;
     offtick(); if (offt && a > 200) a = 200;
     voltick(); if (volshow && (a < 0 || a > 100)) a = 100;
@@ -932,10 +976,11 @@ int main(int argc, char **argv) {
     mtick(); if (msync_until && (a < 0 || a > 1000)) a = 1000;
     if (dirty && on) a = 0;
     if (phfd < 0 && (a < 0 || a > 5000)) a = 5000;
-    if (poll(p, 6, a) < 0) { if (errno != EINTR) break; continue; }
+    if (poll(p, 7, a) < 0) { if (errno != EINTR) break; continue; }
     if (on && now() >= nextst) { status(0); nextst = now() + 5000; }
     if (p[3].fd >= 0 && p[3].fd == vsock && p[3].revents) vread();
     if (p[5].fd >= 0 && p[5].fd == phfd && p[5].revents) phread();
+    if (pino >= 0 && p[6].revents) pnotify();
     if (p[0].revents) {
       char b[16384]; ssize_t k; int tot = 0;
       while (tot < 131072 && (k = read(pty_fd, b, sizeof b)) > 0) { vterm_input_write(vt, b, k); tot += k; }

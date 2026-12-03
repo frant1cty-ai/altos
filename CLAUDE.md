@@ -38,18 +38,25 @@ Installed on the phone and confirmed working by the user:
   (uid 5001; its seccomp filter refuses mixer writes).
 - Texts and mobile data: written by the phone's Claude (`os/sms`, `os/mobile-data`).
 
-Written and tested here, NOT installed on the phone yet (2026-12-03):
+MMS (installed 2026-12-03):
 - MMS (picture and group messages), `os/sms/altos-mms.c` + `os/sms/mms.h`. `altos-sms` saves the WAP push text (port 2948)
   as before, then starts `altos-mms fetch`, which downloads the message over mobile data (`--interface rmnet_data0`, Telus
   proxy 74.49.0.18:80, MMSC http://aws.telus.com/mms/wapenc; overrides in `/etc/altos/mms.conf`, see `os/sms/mms.conf`),
   saves it in `/var/lib/altos/sms/mms/NAME/` plus an `mms TIME NAME` line in `messages`, and only then sends the
   notify-response. `altos-data` reruns the fetch whenever data connects; nothing happens while roaming (`sms home`).
   Sending: `mms send N[,N...] [-m TEXT] PHOTO...` (JPEG/PNG/GIF) and `sms send N,N text` for groups. Texts shows group
-  threads ("2505550123, 6045550188", everyone but this phone), photo labels, and answers groups. Viewing photos on the
-  screen is not done: `sms` prints their file paths. Unverified on the real network: whether profile 1's APN carries MMS.
+  threads ("2505550123, 6045550188", everyone but this phone), photo labels, and answers groups. Installed 2026-12-03;
+  receiving confirmed by the user on Telus. Unverified on the real network: whether profile 1's APN carries MMS.
   Tests: `python3 os/sms/test_mms.py DIR` (57 checks: fake carrier via a fake curl, hostile input, codec fuzzing), and
   `os/tests/altos-texts-drive.sh` has group/picture checks. Install needs `altos-sms`, `altos-texts`, `altos-mms`, `sms`,
   `mms`, `altos-data`; they are plain C/sh with no libraries beyond libc and curl (already installed).
+Written and tested here, NOT installed on the phone yet (2026-12-03):
+- Photo viewer: "tap to view" under a picture in Texts shows it full screen; tap to close. `os/photo/altos-photo.c`
+  (stb_image 2.34: JPEG, PNG, GIF, BMP; EXIF rotation) runs static in `altos-jail 5003 /opt/altos-photo` (an empty chroot);
+  Texts hands the result to altos-term through `/run/altos-photo` (root, 0600, size checked, read once). altos-term never
+  shows it while locked, on home, in a call or with the screen off. Build `tools/mkbins.sh`, install
+  `tools/install-photo.sh` (altos-term, altos-texts, altos-photo; no reboot). Tests: `python3 os/photo/test_photo.py`
+  (ASan/UBSan, 1,900 mutated images), photo checks in the altos-term test and `os/tests/altos-texts-drive.sh`.
 - Calls (Telus SIM, modem profile Telus_Canada): `altos-phoned` and the `phone` command (`os/calls`). Calls fall back to
   3G (CSFB); VoLTE does not work. Two-way audio (earpiece + microphone 1), ringtone (`altos-ring` on `hw:0,1`) and
   vibration, missed-call count. Emergency numbers are refused on purpose.
@@ -59,7 +66,7 @@ into this repository was started and cancelled by the user: don't redo it unless
 
 Open, offered but not started: speakerphone (needs Android's ACDB echo-cancel calibration), contacts, in-call keypad and call
 volume, VoLTE (needs `imsdatadaemon` / an IMS data connection; Telus may not allow the model), emergency calling (plan given,
-not approved), MMS (written, see above; not installed), Spotify (written, not yet installed: see below),
+not approved), Spotify (written, not yet installed: see below),
 Texts unread count on its tile, an on-screen Wi-Fi picker, removing Android's 7 leftover folders (`/apex /app-staging
 /bootchart /local /misc /preloads /unencrypted`), an off-PC copy of `backup/`, long-run heat and battery checks.
 
@@ -74,7 +81,7 @@ Texts unread count on its tile, an on-screen Wi-Fi picker, removing Android's 7 
   programs need only libc, e.g. `aarch64-linux-musl-gcc -O2 -o altos-mms os/sms/altos-mms.c`.
   Programs that need Alpine libraries (ALSA, OpenSSL) use an Alpine aarch64 root as the sysroot for clang + lld, with only
   apk run in it: `tools/mkspotify.sh` is the pattern.
-  `tools/mkbins.sh` cross-compiles altos-term, altos-jail and the texts/MMS programs into `build/bin/` the same way.
+  `tools/mkbins.sh` cross-compiles altos-term, altos-jail, altos-photo and the texts/MMS programs into `build/bin/` the same way.
 - Older build roots (aarch64, run under qemu with `unshare -r --map-auto chroot`; they live in `build/`, which is not tracked):
   `build/cc.A6Txtb` (gcc, libvterm, freetype, alsa-lib-dev: altos-term, jail, phoned, ring, callpcm), `build/yt.MDCe`
   (mpv headers: altos-play), `build/player.2YPz` (a copy of the phone's `/opt/altos-video`).
@@ -84,7 +91,7 @@ Texts unread count on its tile, an on-screen Wi-Fi picker, removing Android's 7 
   `sh tools/spotify-login.sh` (twice on first start). Needs Premium. `tools/install.sh` installs Spotify and texts/MMS
   over USB (no reboot); run it only with the user's yes.
 - Tests: `unshare -r --map-auto sh tools/uitest.sh build/cc.A6Txtb`, then `sh tools/runui.sh build/ui.log 900`
-  (378 checks plus touch fuzzing); `python3 os/calls/test_phoned.py DIR` (simulated modem, 33 checks); the jail probe
+  (414 checks plus touch fuzzing); `python3 os/calls/test_phoned.py DIR` (simulated modem, 33 checks); the jail probe
   `os/tests/jailprobe.c` runs on the phone. Prove each lock rule by breaking a copy on purpose and seeing a test fail.
 - Sound (`/opt/altos-audio/step 1|2|route`): pause `pd-mapper` while loading `q6_pdr` and `q6_notifier`, or the audio
   drivers never see "Q6 is Up". The ALSA tools in `/opt/altos-audio/root` need `ALSA_CONFIG_DIR` and `ALSA_CONFIG_PATH`.
