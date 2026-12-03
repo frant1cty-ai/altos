@@ -6,7 +6,8 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin; R=/opt/altos-spotify; [ -x $R/usr/bin
 tmux select-window -t main:spotify 2>/dev/null && exit 0
 cp /etc/resolv.conf $R/etc/resolv.conf 2>/dev/null
 mkdir -p $R/dev/snd
-for d in null:1:3 zero:1:5 random:1:8 urandom:1:9; do n=${d%%:*}; [ -c $R/dev/$n ] || mknod -m 666 $R/dev/$n c $(echo ${d#*:} | tr : ' '); done
+# tty: the terminal library (cursive) opens /dev/tty for output; without it ncspot quits with "Permission denied"
+for d in null:1:3 zero:1:5 random:1:8 urandom:1:9 tty:5:0; do n=${d%%:*}; [ -c $R/dev/$n ] || mknod -m 666 $R/dev/$n c $(echo ${d#*:} | tr : ' '); done
 # minors change between boots
 for d in controlC0 pcmC0D0p; do [ -c /dev/snd/$d ] || continue; set -- $(stat -c '%t %T' /dev/snd/$d)
   mknod -m 600 $R/dev/snd/.$d c $((0x$1)) $((0x$2)) 2>/dev/null || continue; chown 5002:5002 $R/dev/snd/.$d && mv -f $R/dev/snd/.$d $R/dev/snd/$d; done
