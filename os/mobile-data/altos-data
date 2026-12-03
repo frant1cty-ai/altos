@@ -35,7 +35,9 @@ while :; do
     A=$(sed -n 's/^ip=//p' $L/data.log)
     if grep -q '^ready' $L/data.log && [ -n "$A" ]; then
       down; ip addr add $A/32 dev $IF && ip link set $IF mtu $(sed -n 's/^mtu=//p' $L/data.log | grep . || echo 1400) up &&
-      ip route add default dev $IF src $A table 200 && ip rule add from $A lookup 200 pref 1000 && say "connected"
+      ip route add default dev $IF src $A table 200 && ip rule add from $A lookup 200 pref 1000 && say "connected" &&
+      # picture messages that arrived while data was down
+      { [ -x /usr/sbin/altos-mms ] && ( /usr/sbin/altos-mms fetch >>/var/log/altos-mms.log 2>&1 </dev/null & ); true; }
       sleep 20; kill -0 $pid 2>/dev/null && { rm -f $T; w=30; }
       wait $pid; say "session ended"; down
     else kill $pid 2>/dev/null; wait $pid 2>/dev/null; say "no session: $(tail -1 $L/data.log)"; rm -f $T; fi

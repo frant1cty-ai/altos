@@ -83,6 +83,10 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
   Ringing: altos-phoned starts `/opt/altos-audio/altos-ring-run LEVEL` (chime on stream hw:0,1 + vibration) while a call rings
   in; volume buttons send SILENCE. 10 s into a connected call altos-term turns the screen off without locking.
   Never place test calls to numbers the user has not given you in this session, and never to emergency numbers.
+- Picture/group messages (MMS): `altos-mms` (`os/sms/altos-mms.c`, codec `os/sms/mms.h`) downloads what a WAP push announces,
+  only over mobile data and never while roaming, into `/var/lib/altos/sms/mms/`; `sms` lists them with file paths you can
+  open; `mms send N[,N...] [-m TEXT] PHOTO...` sends. Settings `/etc/altos/mms.conf`, off switch `/etc/altos/mms-off`,
+  log `/var/log/altos-mms.log`, state per message in `/var/lib/altos/sms/mms/index`. Retry: `mms fetch`.
 - `texts-on`/`texts-off` (from the SMS work) install OLD terminal builds without video or the home screen. Do not run them.
 
 ## Changing things safely
@@ -106,5 +110,5 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
 user before removing them. `resgid=1065` in the mount options is also left from Android.
 
 ## Known gaps
-No disk encryption (the PIN only stops casual access: fastboot and the USB SSH key bypass it), no WPA3, cameras untested, no speakerphone, VoLTE or emergency calls, MMS arrives as garbled text, no audio calibration (ACDB) loaded, long-run heat and battery untested,
+No disk encryption (the PIN only stops casual access: fastboot and the USB SSH key bypass it), no WPA3, cameras untested, no speakerphone, VoLTE or emergency calls, MMS photos not shown on screen (paths only), no audio calibration (ACDB) loaded, long-run heat and battery untested,
 Wi-Fi uses a fallback hardware address.

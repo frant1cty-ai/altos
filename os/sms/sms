@@ -1,13 +1,17 @@
 #!/bin/sh
 # sms: show texts.  sms 50: show the last 50.  sms send NUMBER words...  (or text on stdin)
+#      sms send NUMBER,NUMBER... words...: a group message (MMS).  sms home: exit 0 only on the home network
+# Photos: mms send NUMBER[,NUMBER...] [-m TEXT] PHOTO...   Retry downloads: mms fetch
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 port() { qrtr-lookup 2>/dev/null | awk -v s=$1 '$1==s && $4==0 {print $5; exit}'; }
 case "$1" in
+  home) altos-mdata home "$(port 3)" ;;
   send) n=$2; [ -n "$n" ] || { echo 'use: sms send NUMBER text'; exit 2; }; shift 2
+    case "$n" in *,*) if [ $# -gt 0 ]; then exec altos-mms send "$n" -m "$*"; else exec altos-mms send "$n" -m -; fi ;; esac
     # never sends while roaming, like mobile data
     r=$(altos-mdata home "$(port 3)") || { echo "not sent: $r"; exit 1; }
     p=$(port 5); [ -n "$p" ] || { echo 'not sent: modem not ready'; exit 1; }
     if [ $# -gt 0 ]; then printf '%s' "$*" | altos-sms send "$p" "$n"; else altos-sms send "$p" "$n"; fi ;;
   ''|[0-9]*) altos-sms list "${1:-20}" ;;
-  *) sed -n 2p "$0" | cut -c3-; exit 2 ;;
+  *) sed -n 2,4p "$0" | cut -c3-; exit 2 ;;
 esac
