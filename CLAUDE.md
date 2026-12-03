@@ -74,15 +74,15 @@ Texts unread count on its tile, an on-screen Wi-Fi picker, removing Android's 7 
   programs need only libc, e.g. `aarch64-linux-musl-gcc -O2 -o altos-mms os/sms/altos-mms.c`.
   Programs that need Alpine libraries (ALSA, OpenSSL) use an Alpine aarch64 root as the sysroot for clang + lld, with only
   apk run in it: `tools/mkspotify.sh` is the pattern.
-  `tools/mkbins.sh` cross-compiles altos-term and altos-jail into `build/bin/` the same way.
+  `tools/mkbins.sh` cross-compiles altos-term, altos-jail and the texts/MMS programs into `build/bin/` the same way.
 - Older build roots (aarch64, run under qemu with `unshare -r --map-auto chroot`; they live in `build/`, which is not tracked):
   `build/cc.A6Txtb` (gcc, libvterm, freetype, alsa-lib-dev: altos-term, jail, phoned, ring, callpcm), `build/yt.MDCe`
   (mpv headers: altos-play), `build/player.2YPz` (a copy of the phone's `/opt/altos-video`).
 - Spotify (not installed yet): `unshare -r --map-auto sh tools/mkspotify.sh` builds `build/altos-spotify.tgz` (ncspot 1.5.1
   from source with ALSA output, cross-compiled; needs rustup, clang and lld on the PC). Install: unpack to `/opt/altos-spotify`, `os/spotify/altos-spotify`
   to `/usr/bin/`, plus the new `altos-term` and `altos-jail` (uid 5002 = music). Then open the tile and run
-  `sh tools/spotify-login.sh` (twice on first start). Needs Premium. `tools/install-spotify.sh` does the install over
-  USB (no reboot); run it only with the user's yes.
+  `sh tools/spotify-login.sh` (twice on first start). Needs Premium. `tools/install.sh` installs Spotify and texts/MMS
+  over USB (no reboot); run it only with the user's yes.
 - Tests: `unshare -r --map-auto sh tools/uitest.sh build/cc.A6Txtb`, then `sh tools/runui.sh build/ui.log 900`
   (378 checks plus touch fuzzing); `python3 os/calls/test_phoned.py DIR` (simulated modem, 33 checks); the jail probe
   `os/tests/jailprobe.c` runs on the phone. Prove each lock rule by breaking a copy on purpose and seeing a test fail.
