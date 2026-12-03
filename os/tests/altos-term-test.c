@@ -3,6 +3,7 @@
 #endif
 #define PT(i) do{T[0].x=60+(i)%3*330+150;T[0].y=800+(i)/3*240+100;tdown(&T[0]);tup(&T[0]);}while(0)
 #define VIDEO_CMD "./t"
+#define PHOTO_DIR "."
 static int pwr;
 #define POWEROFF() (pwr++)
 static int opened;
@@ -326,5 +327,46 @@ SW("\033[?1000l\033[?1006l");TX(300,400);NOINPUT("no click if the program did no
   if(i%1000==0)PHS(i%2000?"P 0 0\nC 7 3 2 3 1 6045550006\n":"P 0 0\nC 7 2 2 3 -1 6045550006\n");if(ui!=1)esc++;char*g=PHGOT();if(*g&&strncmp(g,"ANSWER 7",8)&&strncmp(g,"END 7",5)&&strncmp(g,"MUTE",4))odd++;}
   CK("20,000 random touches during a call: never unlocked",!esc);CK("and only Answer, End or Mute were ever sent",!odd);}
  PHS("P 0 0\n");close(ph);phread();CK("service gone: no call",cs==0&&phfd<0);unlink(PIN_FILE);fails=0;until=0;ui=0;leave();setpage(PG_HOME);}
+ /* photos from Texts: shown only unlocked on the app page, any tap closes, nothing reaches the terminal, lock/home/off/call drop it */
+ {
+#define PWRITE(w_,h_,c_,mode_,magic_) do{FILE*f_=fopen("./altos-photo.tmp","wb");uint32_t h3_[3]={0,(w_),(h_)};memcpy(h3_,(magic_),4);fwrite(h3_,12,1,f_);for(long k_=0;k_<(long)(w_)*(h_);k_++){uint32_t c4_=(c_);fwrite(&c4_,4,1,f_);}fclose(f_);chmod("./altos-photo.tmp",(mode_));rename("./altos-photo.tmp","./" PHOTO_NAME);}while(0)
+#define PHAS(c_) ({int f_=0;for(int y_=TOPY;y_<H&&!f_;y_+=5)for(int x_=0;x_<W;x_+=5)if((((uint32_t*)(fb+(size_t)y_*ST))[x_]&0xffffff)==(c_)){f_=1;break;}f_;})
+#define PURPLE 0x7f2a91
+#define GONE() (access("./" PHOTO_NAME,F_OK)!=0)
+ unlink(PIN_FILE);ui=0;leave();setpage(PG_APP);char b_[99];while(read(pp[0],b_,99)>0);
+ PWRITE(300,400,PURPLE,0600,"AP01");pload();CK("photo shown on the app page",pshow&&PHAS(PURPLE));CK("its file is removed once read",GONE());CK("the YouTube picture may not draw over it",({int s_=vsock;vsock=99;int r_=!vmay();vsock=s_;r_;}));
+ shot("photo.png");{int c_=0;for(int y=0;y<H;y+=4)for(int x=0;x<W;x+=4){uint32_t q=((uint32_t*)(fb+(size_t)y*ST))[x]&0xffffff;if(q==PURPLE)c_++;}CK("drawn whole and centred",c_>=75*100-200&&((((uint32_t*)(fb+(size_t)(TOPY+(H-TOPY-70)/2)*ST))[W/2])&0xffffff)==PURPLE);}
+ {uint8_t*a=snap();SW("hello under the photo\r\n");uint8_t*b=snap();CK("terminal output never draws over the photo",!memcmp(a,b,(size_t)ST*H));free(a);free(b);}
+ int kx,ky;find('h',&kx,&ky);T[0].x=kx;T[0].y=ky;tdown(&T[0]);tmove(&T[0]);CK("still showing during the touch",pshow);tup(&T[0]);NOINPUT("a tap on the photo (over the keyboard) types nothing");CK("and closes it",!pshow&&!PHAS(PURPLE));
+ tap('h');{int n=read(pp[0],b_,99);CK("the keyboard works again",n==1&&b_[0]=='h');}
+ PWRITE(300,400,PURPLE,0600,"AP01");pload();{int fl2=open(TAP_FILE,O_RDWR|O_CREAT,0600);flock(fl2,LOCK_EX);SW("\033[?1000h\033[?1006h");TX(300,TOPY+300);NOINPUT("with Texts listening, a tap on the photo is not passed to Texts");CK("it closes the photo",!pshow);SW("\033[?1000l\033[?1006l");close(fl2);}
+ PWRITE(300,400,PURPLE,0600,"AP01");pload();TX(100,20);CK("the bar's Home still works and drops the photo",page==PG_HOME&&!pshow&&!PHAS(PURPLE));
+ PWRITE(300,400,PURPLE,0600,"AP01");pload();CK("not shown on the home screen",!pshow&&!PHAS(PURPLE)&&GONE());setpage(PG_APP);CK("nor later when the app page comes back",!pshow&&!PHAS(PURPLE));
+ strcpy(pin,"13572468");pinl=8;storepin();wipe();
+ PWRITE(300,400,PURPLE,0600,"AP01");pload();CK("showing",pshow);lock();CK("lock drops it",ui==1&&!pshow&&!PHAS(PURPLE));
+ PWRITE(300,400,PURPLE,0600,"AP01");pload();CK("locked: a new photo is refused and removed",!pshow&&!PHAS(PURPLE)&&GONE());
+ {const char*q_="13572468";for(;*q_;q_++)PT(*q_=='0'?10:*q_-'1');OK_;}CK("unlocked",ui==0);CK("the photo does not come back",!pshow&&!PHAS(PURPLE));
+ PWRITE(300,400,PURPLE,0600,"AP01");pload();setpower(0);CK("screen off drops it",!pshow);setpower(1);CK("wakes locked, no photo",ui==1&&!PHAS(PURPLE));{const char*q_="13572468";for(;*q_;q_++)PT(*q_=='0'?10:*q_-'1');OK_;}
+ unlink(PIN_FILE);
+ PWRITE(300,400,PURPLE,0600,"AP01");pload();vblock();CK("whatever hides the video (a call starting too) drops the photo",!pshow);redraw();
+ cs=1;PWRITE(300,400,PURPLE,0600,"AP01");pload();CK("during a call: refused",!pshow);cs=0;redraw();
+ /* bad files */
+ PWRITE(300,400,PURPLE,0644,"AP01");pload();CK("readable by others: refused",!pshow&&GONE());
+ PWRITE(300,400,PURPLE,0600,"XP01");pload();CK("wrong magic: refused",!pshow);
+ PWRITE(1081,10,PURPLE,0600,"AP01");pload();CK("wider than the screen: refused",!pshow);
+ PWRITE(10,H-TOPY-69,PURPLE,0600,"AP01");pload();CK("taller than the space: refused",!pshow);
+ PWRITE(10,10,PURPLE,0600,"AP01");truncate("./" PHOTO_NAME,12+10*10*4-1);pload();CK("short file: refused",!pshow);
+ PWRITE(10,10,PURPLE,0600,"AP01");{FILE*f_=fopen("./" PHOTO_NAME,"ab");fputc(0,f_);fclose(f_);}pload();CK("long file: refused",!pshow);
+ PWRITE(10,10,PURPLE,0600,"AP01");rename("./" PHOTO_NAME,"./ph.real");symlink("./ph.real","./" PHOTO_NAME);pload();CK("a symlink: refused",!pshow);unlink("./ph.real");unlink("./" PHOTO_NAME);
+ PWRITE(1080,H-TOPY-70,PURPLE,0600,"AP01");pload();CK("the largest allowed size is shown",pshow&&PHAS(PURPLE));TX(500,1000);CK("closed",!pshow);
+ /* the real path: inotify on the folder */
+ pino=inotify_init1(IN_NONBLOCK|IN_CLOEXEC);inotify_add_watch(pino,".",IN_MOVED_TO|IN_ONLYDIR);PWRITE(200,200,PURPLE,0600,"AP01");{struct pollfd q={pino,POLLIN,0};poll(&q,1,1000);}pnotify();CK("a photo renamed into the folder appears by itself",pshow&&PHAS(PURPLE));TX(500,1000);
+ {FILE*f_=fopen("./other","w");fclose(f_);rename("./other","./other2");}pnotify();CK("other files are ignored",!pshow);unlink("./other2");
+ /* random touches, locks and photos */
+ strcpy(pin,"13572468");pinl=8;storepin();wipe();{unsigned sd=3;int esc=0,over=0;while(read(pp[0],b_,99)>0);
+  for(int i=0;i<20000;i++){struct touch*t=&T[rand_r(&sd)%3];t->x=rand_r(&sd)%W;t->y=rand_r(&sd)%H;if(!t->down)tdown(t);else if(rand_r(&sd)%2)tmove(t);else tup(t);
+   if(i%400==0){PWRITE(100,100,PURPLE,0600,"AP01");while(read(pp[0],b_,99)>0);pload();} if(i%3000==0&&!ui)lock(); if(i%3001==0)setpower(1); if(ui&&(pshow||PHAS(PURPLE)))over++; if(pshow&&read(pp[0],b_,99)>0)esc++;}
+  CK("20,000 random touches with photos: never a photo over the lock screen",!over);CK("and nothing typed while a photo showed",!esc);}
+ unlink(PIN_FILE);fails=0;until=0;ui=0;leave();pdrop();close(pino);pino=-1;unlink("./" PHOTO_NAME);setpage(PG_HOME);}
 int fl=open(TAP_FILE,O_RDWR|O_CREAT,0600);flock(fl,LOCK_EX);SW("\033[?1000h\033[?1006h");srand(1);strcpy(pin,"90817263");pinl=8;storepin();wipe();int esc=0,was=0;for(int i=0;i<FUZZ;i++){struct touch*t=&T[rand()%4];t->x=rand()%W;t->y=rand()%H;if(!t->down)tdown(t);else if(rand()%2)tmove(t);else tup(t);if(i%997==0)setpower(1);if(i%5000==0&&!ui)lock();if(was==1&&ui!=1)esc++;was=ui;if(!haspin())esc++;if(pwr>1)pwr=1;if(ui==6){ui=1;drawpin();}if(i%7==0){t->t-=500;ttick();}char b[4096];while(read(pp[0],b,4096)>0);}
 vend();CK("random touches never escaped the lock",!esc);kill(mp,SIGKILL);waitpid(mp,0,0);unlink(MUSIC_SOCK);unlink(PIN_FILE);printf("fuzz done, failed checks=%d\n",tfail);return tfail!=0;}

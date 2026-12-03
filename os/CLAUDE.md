@@ -30,6 +30,7 @@ with an Alpine 3.24 (musl, busybox init) userland. There is no Android running.
 |---|---|---|
 | `/usr/bin/altos-term` | `os/altos-term.c` | Framebuffer terminal (libvterm, FreeType), home screen, settings page, phone-style and terminal keyboards, status bar, sleep timer, PIN lock, and the only drawer of video frames |
 | `/usr/bin/altos-video`, `/usr/sbin/altos-jail`, `/opt/altos-video` | `os/altos-video`, `os/altos-jail.c`, `os/altos-play.c` | YouTube: youtube-tui and libmpv run jailed as uid 5001 in `/opt/altos-video`; frames go to altos-term over a socket and sealed shared memory (`os/altos-video.h`). Plays through the speaker; the jail holds only the playback and control devices and its syscall filter refuses every mixer write |
+| `/opt/altos-photo/altos-photo` | `os/photo/altos-photo.c` (stb_image) | Photo viewer: tapping "tap to view" under a picture message in Texts runs this static decoder jailed as uid 5003 in the otherwise empty `/opt/altos-photo` (`altos-jail 5003 /opt/altos-photo /altos-photo 1080 2026`). Texts writes the result to `/run/altos-photo.new` (root, 0600) and renames it to `/run/altos-photo`; altos-term (inotify) checks owner, mode and size, reads it once, deletes it and shows it full screen until a tap, Home, the lock, screen off, a call or video. Never shown while locked |
 | `/usr/bin/altos-spotify`, `/opt/altos-spotify` | `os/spotify/`, `tools/mkspotify.sh` | Spotify: ncspot (built with ALSA output only) runs jailed as uid 5002 in `/opt/altos-spotify`, in tmux window `spotify`, keyboard only. altos-term uses its socket (`/opt/altos-spotify/run/altos-music/ncspot/ncspot.sock`, owner checked) only to pause it for calls and YouTube, resume after a call, and set its volume |
 | `/usr/sbin/altos-audio-up`, `/opt/altos-audio/step` | `os/altos-audio-up`, `os/altos-audio-step` | Speaker at startup: 28 vendor audio modules, audio processor (ADSP), routing |
 | `/usr/bin/altos-session`, `altos-ui` | `os/` | Gets online, runs `claude`, restarts it |
@@ -85,8 +86,8 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
   in; volume buttons send SILENCE. 10 s into a connected call altos-term turns the screen off without locking.
   Never place test calls to numbers the user has not given you in this session, and never to emergency numbers.
 - Picture/group messages (MMS): `altos-mms` (`os/sms/altos-mms.c`, codec `os/sms/mms.h`) downloads what a WAP push announces,
-  only over mobile data and never while roaming, into `/var/lib/altos/sms/mms/`; `sms` lists them with file paths you can
-  open; `mms send N[,N...] [-m TEXT] PHOTO...` sends. Settings `/etc/altos/mms.conf`, off switch `/etc/altos/mms-off`,
+  only over mobile data and never while roaming, into `/var/lib/altos/sms/mms/`; `sms` lists them with file paths, Texts opens
+  photos full screen (see altos-photo above); `mms send N[,N...] [-m TEXT] PHOTO...` sends. Settings `/etc/altos/mms.conf`, off switch `/etc/altos/mms-off`,
   log `/var/log/altos-mms.log`, state per message in `/var/lib/altos/sms/mms/index`. Retry: `mms fetch`.
 - Spotify needs Premium. Sign-in is OAuth: ncspot prints a link and waits on 127.0.0.1; the user signs in on the PC and
   `tools/spotify-login.sh` (PC) hands the code over. Only one player can hold the speaker: Spotify and YouTube pause each other.
@@ -113,5 +114,5 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
 user before removing them. `resgid=1065` in the mount options is also left from Android.
 
 ## Known gaps
-No disk encryption (the PIN only stops casual access: fastboot and the USB SSH key bypass it), no WPA3, cameras untested, no speakerphone, VoLTE or emergency calls, MMS photos not shown on screen (paths only), no audio calibration (ACDB) loaded, long-run heat and battery untested,
+No disk encryption (the PIN only stops casual access: fastboot and the USB SSH key bypass it), no WPA3, cameras untested, no speakerphone, VoLTE or emergency calls, no audio calibration (ACDB) loaded, long-run heat and battery untested,
 Wi-Fi uses a fallback hardware address.

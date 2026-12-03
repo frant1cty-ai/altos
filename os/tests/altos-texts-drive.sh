@@ -1,3 +1,4 @@
+# t-texts: altos-texts.c built with -DSTORE='"st"' -DSMSCMD="\"$S/fakesms\"" -DTAPFILE='"tap"' -DJAIL='"./fakejail"' -DPHOTO_DIR='"."'; root/ui/altos-photo: os/photo/altos-photo.c
 S=${S:?set S to a scratch folder holding root/ui/t-texts}; R=$S/root; cd $S; export LANG=C.UTF-8 HOME=/root; unset TMUX TMUX_PANE
 I="tmux -L tin -f $S/in.conf"; O="tmux -L tout -f $S/out.conf"; $I kill-server 2>/dev/null; $O kill-server 2>/dev/null; sleep .3
 printf 'set -g mouse on\nset -g status off\nset -g escape-time 10\nset -g default-terminal tmux-256color\nset -ga terminal-features ",tmux-256color:RGB"\n' > in.conf; printf 'set -g status off\nset -g escape-time 10\nset -ga terminal-features ",*:RGB"\n' > out.conf
@@ -38,7 +39,14 @@ echo "mms $n 6b1-ab-0" >> st/messages; sleep 1.5; has "group thread listed" "250
 echo "in $n 400b912105550591f9000462213030731000540605040b8423f0010603beaf848c829854582d39008d92891a8018ea2b31323530353535303139392f545950453d504c4d4e008a808e02870788058103093a8083687474703a2f2f6d6d73632e746573742f7800" >> st/messages; sleep 1.5
 has "waiting picture message shown in its own thread" "Picture message (34 KB)"; no "announcement is not garbage" "mmsc.test"; shot mms-list
 row=$(P | grep -nF "2505550123, 6045550188" | head -1 | cut -d: -f1); tap $row 20; has "group bubble names the sender" "+16045550188:"; has "photo shown" "[Photo, 3 KB]"; no "group can be answered" "no number to reply"; shot mms-thread
-ty 'hi all'; tap 34 55 1.7; ck "group reply goes to everyone" 'grep -qF "send|2505550123, 6045550188|hi all" sent'; tap 2 4
+ty 'hi all'; tap 34 55 1.7; ck "group reply goes to everyone" 'grep -qF "send|2505550123, 6045550188|hi all" sent'
+# tapping a photo decodes it through the jail (here a stand-in that runs altos-photo directly) and leaves it for altos-term
+python3 -c "import zlib,struct;c=lambda t,d:struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d));open('st/mms/6b1-ab-0/1.jpg','wb').write(b'\x89PNG\r\n\x1a\n'+c(b'IHDR',struct.pack('>IIBBBBB',40,30,8,2,0,0,0))+c(b'IDAT',zlib.compress(b''.join(b'\0'+b'\xff\x00\x00'*40 for _ in range(30))))+c(b'IEND',b''))"
+printf '#!/bin/sh\n[ "$1" = 5003 ] && [ "$2" = /opt/altos-photo ] && [ "$3" = /altos-photo ] || exit 9\nexec %s/root/ui/altos-photo "$4" "$5"\n' "$S" > fakejail; chmod 755 fakejail
+row=$(P | grep -n "Photo, 3 KB" | head -1 | cut -d: -f1); has "photo row offers a tap" "tap to view"; tap $row 8 1.5
+ck "the photo is decoded and handed over" '[ "$(head -c 4 altos-photo 2>/dev/null)" = AP01 ] && [ $(stat -c %a altos-photo) = 600 ] && [ $(stat -c %s altos-photo) = $((12+40*30*4)) ]'
+ck "no half-written file is left" '[ ! -e altos-photo.new ]'; mv altos-photo altos-photo.seen 2>/dev/null
+printf 'junk' > st/mms/6b1-ab-0/1.jpg; tap $row 8 1.5; has "a broken photo says so" "Could not open this photo"; ck "and hands nothing over" '[ ! -e altos-photo ] && [ ! -e altos-photo.new ]'; tap 2 4
 # junk input
 i=0; while [ $i -lt 60 ]; do head -c 400 /dev/urandom | tr -d '\023\003\033' > junk; tmux -L tout load-buffer junk; $O paste-buffer -r; tap $((i%36+1)) $((i*7%47+13)) .02; i=$((i+1)); done; sleep 1
 ck "survives junk" '! grep -q exit err'
