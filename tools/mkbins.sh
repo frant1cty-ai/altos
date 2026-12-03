@@ -1,6 +1,6 @@
 #!/bin/sh
 # mkbins.sh : cross-compile altos-term, altos-jail and the texts/MMS programs for the phone on the PC's own CPU (no qemu for the compile).
-#   unshare -r --map-auto sh tools/mkbins.sh      -> build/bin/: altos-term altos-jail altos-sms altos-texts altos-mms altos-photo
+#   unshare -r --map-auto sh tools/mkbins.sh      -> build/bin/: altos-term altos-jail altos-sms altos-texts altos-mms altos-photo altos-mdata
 # Needs clang and lld. The sysroot is an Alpine aarch64 root with the headers and libraries (only apk runs in it).
 set -e; cd "$(dirname "$0")/.."; A=downloads/alpine/alpine-minirootfs-3.24.4-aarch64.tar.gz; E="/usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin"; CT=aarch64-alpine-linux-musl
 for t in clang ld.lld; do command -v $t >/dev/null || { echo "missing on the PC: $t"; exit 1; }; done
@@ -11,6 +11,7 @@ $CC -O2 -Wall -Wextra -Wno-misleading-indentation -I$S/usr/include/freetype2 -o 
 $CC -O2 -Wall -Wextra -o build/bin/altos-jail os/altos-jail.c
 for p in altos-sms altos-texts altos-mms; do $CC -O2 -Wall -Wno-unused-function -Ios/sms -o build/bin/$p os/sms/$p.c; done # libc only
 $CC -O2 -static -Wall -o build/bin/altos-photo os/photo/altos-photo.c # static: it runs in an empty chroot (/opt/altos-photo)
+$CC -O2 -Wall -o build/bin/altos-mdata os/mobile-data/mdata.c # libc only; /usr/sbin/altos-mdata
 file build/bin/* 2>/dev/null || true
-for b in altos-term altos-jail altos-sms altos-texts altos-mms; do cp build/bin/$b $S/tmp/; chroot $S $E sh -c "ldd /tmp/$b | grep -c 'not found' | sed 's/^/$b missing libraries: /'" || true; done
+for b in altos-term altos-jail altos-sms altos-texts altos-mms altos-mdata; do cp build/bin/$b $S/tmp/; chroot $S $E sh -c "ldd /tmp/$b | grep -c 'not found' | sed 's/^/$b missing libraries: /'" || true; done
 sha256sum build/bin/*

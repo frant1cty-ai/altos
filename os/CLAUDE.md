@@ -87,7 +87,8 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
   Never place test calls to numbers the user has not given you in this session, and never to emergency numbers.
 - Picture/group messages (MMS): `altos-mms` (`os/sms/altos-mms.c`, codec `os/sms/mms.h`) downloads what a WAP push announces,
   only over mobile data and never while roaming, into `/var/lib/altos/sms/mms/`; `sms` lists them with file paths, Texts opens
-  photos full screen (see altos-photo above); `mms send N[,N...] [-m TEXT] PHOTO...` sends. Settings `/etc/altos/mms.conf`, off switch `/etc/altos/mms-off`,
+  photos full screen (see altos-photo above); `mms send N[,N...] [-m TEXT] PHOTO...` sends. Mobile data connects on APN `sp.telus.com` (Telus MMS only works there; override `/etc/altos/data-apn`,
+  `profile` uses the modem profile's APN). Settings `/etc/altos/mms.conf`, off switch `/etc/altos/mms-off`,
   log `/var/log/altos-mms.log`, state per message in `/var/lib/altos/sms/mms/index`. Retry: `mms fetch`.
 - Spotify needs Premium. Sign-in is OAuth: ncspot prints a link and waits on 127.0.0.1; the user signs in on the PC and
   `tools/spotify-login.sh` (PC) hands the code over. Only one player can hold the speaker: Spotify and YouTube pause each other.

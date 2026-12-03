@@ -1,4 +1,4 @@
-// mdata: mobile data session over QMI/QRTR. usage: mdata setup WDAport | mdata start WDSport
+// mdata: mobile data session over QMI/QRTR. usage: mdata setup WDAport | mdata start WDSport [APN]
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -60,7 +60,7 @@ int main(int c, char **v){
   if(!strcmp(v[1],"dpm")){ uint8_t a[17]; a[0]=1; u32(a+1,4); u32(a+5,1); u32(a+9,4); u32(a+13,5); tlv(0x11,a,17); if(req(0x0020,10000)) return 1; puts("dpm open"); while(!quit_) pause(); return 0; }
   tlv(0x10,ep,8); t8(0x11,1); if(req(0x00A2,10000)) return 1; puts("bound mux 1");
   t8(0x01,4); if(req(0x004D,10000)) return 1;
-  t8(0x31,1); t8(0x19,4); if(req(0x0020,60000)) return 1;
+  t8(0x31,1); t8(0x19,4); if(c>3&&*v[3]&&strlen(v[3])<100) tlv(0x14,v[3],(int)strlen(v[3])); if(req(0x0020,60000)) return 1;
   int n; uint8_t *h=get(0x01,&n); uint32_t handle=0; if(h&&n>=4) memcpy(&handle,h,4); puts("connected");
   t32(0x10,0x2310); if(!req(0x002D,10000)){ ip4("ip",0x1E); ip4("gw",0x20); ip4("mask",0x21); ip4("dns1",0x15); ip4("dns2",0x16); uint8_t *m=get(0x29,&n); if(m&&n>=4){ uint32_t x; memcpy(&x,m,4); printf("mtu=%u\n",x);} }
   puts("ready");

@@ -43,7 +43,8 @@ MMS (installed 2026-12-03):
   as before, then starts `altos-mms fetch`, which downloads the message over mobile data (`--interface rmnet_data0`, Telus
   proxy 74.49.0.18:80, MMSC http://aws.telus.com/mms/wapenc; overrides in `/etc/altos/mms.conf`, see `os/sms/mms.conf`),
   saves it in `/var/lib/altos/sms/mms/NAME/` plus an `mms TIME NAME` line in `messages`, and only then sends the
-  notify-response. `altos-data` reruns the fetch whenever data connects; nothing happens while roaming (`sms home`).
+  notify-response. Mobile data uses APN `sp.telus.com` (Telus serves MMS only there; the profile's APN timed out with curl 28;
+  override `/etc/altos/data-apn`, `profile` = the old behaviour; install `tools/install-apn.sh`). `altos-data` reruns the fetch whenever data connects; nothing happens while roaming (`sms home`).
   Sending: `mms send N[,N...] [-m TEXT] PHOTO...` (JPEG/PNG/GIF) and `sms send N,N text` for groups. Texts shows group
   threads ("2505550123, 6045550188", everyone but this phone), photo labels, and answers groups. Installed 2026-12-03;
   receiving confirmed by the user on Telus. Unverified on the real network: whether profile 1's APN carries MMS.
