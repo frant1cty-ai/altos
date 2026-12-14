@@ -1,5 +1,5 @@
 #!/bin/sh
-# altos-data: mobile data as a separate path. Wi-Fi stays the default: the mobile route is only in table 200 (no fallback).
+# altos-data: mobile data. Wi-Fi stays preferred; mobile data is the fallback default route (metric 1000) when Wi-Fi is down.
 # Off switch: touch /etc/altos/data-off. After an unclean start it stays off until /var/lib/altos/data-trying is removed.
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin; M=/usr/sbin/altos-mdata; IF=rmnet_data0; T=/var/lib/altos/data-trying; L=/run/w
 mkdir -p $L; BOOT=$(cat /proc/sys/kernel/random/boot_id); MARK=$L/data-setup
@@ -26,7 +26,7 @@ if [ "$(cat $MARK 2>/dev/null)" != "$BOOT" ]; then
   ip link add link rmnet_ipa0 name $IF type rmnet mux_id 1 ingress-deaggregation on || { say "link failed"; rm -f $T; exit 0; }
   echo 1 >/proc/sys/net/ipv6/conf/$IF/disable_ipv6; echo "$BOOT" >$MARK
 else $M online $(port 2) || true; fi
-down() { ip addr flush dev $IF 2>/dev/null; ip link set $IF down 2>/dev/null; while ip rule del pref 1000 2>/dev/null; do :; done; ip route flush table 200 2>/dev/null; }
+down() { ip route del default dev $IF metric 1000 2>/dev/null; ip addr flush dev $IF 2>/dev/null; ip link set $IF down 2>/dev/null; while ip rule del pref 1000 2>/dev/null; do :; done; ip route flush table 200 2>/dev/null; }
 # APN: Telus serves picture messages only on sp.telus.com (the profile's own APN timed out, curl 28). Override in
 # /etc/altos/data-apn; "profile" there uses the modem profile's APN as before.
 APN=$(sed -n '1{s/[^A-Za-z0-9._-]//g;p}' /etc/altos/data-apn 2>/dev/null); [ -n "$APN" ] || APN=sp.telus.com; [ "$APN" = profile ] && APN=
@@ -41,6 +41,9 @@ while :; do
       ip route add default dev $IF src $A table 200 && ip rule add from $A lookup 200 pref 1000 && say "connected" &&
       # picture messages that arrived while data was down
       { [ -x /usr/sbin/altos-mms ] && ( /usr/sbin/altos-mms fetch >>/var/log/altos-mms.log 2>&1 </dev/null & ); true; }
+      # fallback: used only when Wi-Fi has no working default route (a disconnected wlan0 route is ignored)
+      for f in /proc/sys/net/ipv4/conf/wlan0/ignore_routes_with_linkdown /proc/sys/net/ipv6/conf/wlan0/ignore_routes_with_linkdown; do echo 1 >$f; done 2>/dev/null
+      ip route replace default dev $IF src $A metric 1000 2>/dev/null || say "fallback route failed"; /usr/sbin/altos-lte-dns
       sleep 20; kill -0 $pid 2>/dev/null && { rm -f $T; w=30; }
       wait $pid; say "session ended"; down
     else kill $pid 2>/dev/null; wait $pid 2>/dev/null; say "no session: $(tail -1 $L/data.log)"; rm -f $T; fi

@@ -1,0 +1,10 @@
+#!/bin/sh
+# AltOS: keep the mobile data DNS server in /etc/resolv.conf beside the Wi-Fi ones, so names still resolve when
+# Wi-Fi drops and mobile data takes over. musl asks every listed server at once (it uses at most 3).
+# Called by altos-data on connect and by udhcpc after bound/renew (which rewrites resolv.conf).
+D=$(sed -n 's/^dns1=//p' /run/w/data.log 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+[ -n "$D" ] || exit 0; R=/etc/resolv.conf
+grep -q "^nameserver $D\$" $R 2>/dev/null && exit 0
+{ grep -v '^nameserver' $R 2>/dev/null; grep '^nameserver' $R 2>/dev/null | head -2; echo "nameserver $D"; } >$R.lte.$$ &&
+chmod a+r $R.lte.$$ && mv -f $R.lte.$$ $R
+exit 0

@@ -1,1 +1,1 @@
-libstdc++ libgcc bash ripgrep tmux ca-certificates curl git rmtfs tqftpserv qrtr wpa_supplicant ncurses-terminfo-base
+libstdc++ libgcc bash ripgrep tmux ca-certificates curl git rmtfs tqftpserv qrtr wpa_supplicant hostapd ncurses-terminfo-base

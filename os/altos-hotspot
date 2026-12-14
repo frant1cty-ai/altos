@@ -1,0 +1,115 @@
+#!/bin/sh
+# altos-hotspot on|off|status - Wi-Fi hotspot sharing mobile data (rmnet_data0).
+# Settings: /etc/altos/hotspot.conf (root-only): "ssid NAME", "pass PASSWORD", optional "dns IP IP".
+# While on, wlan0 is an access point, so the normal Wi-Fi client is stopped.
+# Hotspot clients may only use DHCP on the phone; everything else to the phone (SSH too) is dropped.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+C=/etc/altos/hotspot.conf R=/run/hotspot IF=wlan0 UP='rmnet_data+' NET=192.168.43
+IPT=iptables-legacy
+
+rules_off() {
+	$IPT -D INPUT -i $IF -j HS_IN 2>/dev/null
+	$IPT -D FORWARD -j HS_FWD 2>/dev/null
+	$IPT -t nat -D POSTROUTING -s $NET.0/24 -o $UP -j MASQUERADE 2>/dev/null
+	$IPT -t mangle -D FORWARD -o $UP -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null
+	for c in HS_IN HS_FWD; do $IPT -F $c 2>/dev/null; $IPT -X $c 2>/dev/null; done
+}
+
+rules_on() {
+	$IPT -N HS_IN && $IPT -N HS_FWD || return 1
+	$IPT -A HS_IN -p udp --dport 67 -j ACCEPT
+	$IPT -A HS_IN -j DROP
+	$IPT -A HS_FWD -i $IF -o $UP -s $NET.0/24 -j ACCEPT
+	$IPT -A HS_FWD -i $UP -o $IF -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+	$IPT -A HS_FWD -i $IF -j DROP
+	$IPT -A HS_FWD -o $IF -j DROP
+	$IPT -I INPUT 1 -i $IF -j HS_IN
+	$IPT -I FORWARD 1 -j HS_FWD
+	$IPT -t nat -A POSTROUTING -s $NET.0/24 -o $UP -j MASQUERADE
+	$IPT -t mangle -A FORWARD -o $UP -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+}
+
+stop_pid() { [ -s "$1" ] && kill "$(cat "$1")" 2>/dev/null; rm -f "$1"; }
+
+off() {
+	stop_pid $R/hostapd.pid
+	stop_pid $R/udhcpd.pid
+	rules_off
+	echo 0 > /proc/sys/net/ipv4/ip_forward
+	ip addr flush dev $IF
+	ip link set $IF down
+	iw dev $IF set type managed 2>/dev/null
+	rm -rf $R
+	# Back to the normal Wi-Fi client (same as wifi-auto).
+	if [ -s /etc/altos/wpa.conf ]; then
+		ip link set $IF up
+		pidof wpa_supplicant >/dev/null || wpa_supplicant -B -i $IF -D nl80211 -c /etc/altos/wpa.conf >/dev/null 2>&1
+		pidof udhcpc >/dev/null || (udhcpc -i $IF -b -R >/dev/null 2>&1 </dev/null &)
+	fi
+	echo "Hotspot off."
+}
+
+on() {
+	[ -s $C ] || { echo "No $C"; exit 1; }
+	SSID= PASS= DNS="1.1.1.1 9.9.9.9"
+	while read -r k v; do case $k in ssid) SSID=$v;; pass) PASS=$v;; dns) DNS=$v;; esac; done < $C
+	[ -n "$SSID" ] && [ ${#PASS} -ge 8 ] && [ ${#PASS} -le 63 ] || { echo "Bad ssid/pass in $C"; exit 1; }
+	ip -4 addr show rmnet_data0 2>/dev/null | grep -q inet || { echo "Mobile data is not connected."; exit 1; }
+	[ -e $R/hostapd.pid ] && { echo "Already on."; exit 0; }
+
+	# Free wlan0 from the Wi-Fi client.
+	for p in $(pidof wpa_supplicant) $(pidof udhcpc); do kill $p; done
+	sleep 1
+	ip addr flush dev $IF
+	ip link set $IF down
+
+	umask 077; mkdir -p $R
+	cat > $R/hostapd.conf <<EOF
+interface=$IF
+driver=nl80211
+ctrl_interface=$R/ctl
+ssid=$SSID
+country_code=CA
+hw_mode=g
+channel=6
+ieee80211n=1
+wmm_enabled=1
+auth_algs=1
+ignore_broadcast_ssid=0
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+wpa_passphrase=$PASS
+EOF
+	if ! hostapd -B -P $R/hostapd.pid $R/hostapd.conf > $R/hostapd.log 2>&1; then
+		echo "hostapd failed:"; grep -v passphrase $R/hostapd.log | tail -5; off; exit 1
+	fi
+	ip addr add $NET.1/24 dev $IF
+	ip link set $IF up
+
+	{
+		echo "interface $IF"; echo "start $NET.10"; echo "end $NET.60"; echo "max_leases 50"
+		echo "lease_file $R/leases"; echo "pidfile $R/udhcpd.pid"
+		echo "option subnet 255.255.255.0"; echo "option router $NET.1"
+		echo "option dns $DNS"; echo "option lease 3600"
+	} > $R/udhcpd.conf
+	touch $R/leases
+	udhcpd $R/udhcpd.conf || { echo "udhcpd failed"; off; exit 1; }
+
+	rules_off; rules_on || { echo "firewall setup failed"; off; exit 1; }
+	echo 1 > /proc/sys/net/ipv4/ip_forward
+	echo "Hotspot on: $SSID"
+}
+
+status() {
+	if [ -e $R/hostapd.pid ] && kill -0 "$(cat $R/hostapd.pid)" 2>/dev/null; then
+		echo "Hotspot on, $(iw dev $IF station dump | grep ^Station | grep -vc "$(cat /sys/class/net/$IF/address)") device(s) connected."
+	else
+		echo "Hotspot off."
+	fi
+}
+
+case "$1" in
+	on) on;; off) off;; status|"") status;;
+	*) echo "usage: altos-hotspot on|off|status"; exit 1;;
+esac
