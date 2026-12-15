@@ -141,12 +141,16 @@ static const unsigned char *logosz(int h, int *w) {
   *w = sw[k]; return sc[k];
 }
 static int logow(int h) { int w; logosz(h, &w); return w; }
-static int logo(int x, int y, int h) {
+static int logotint(int x, int y, int h, int tr, int tg, int tb);
+static int logo(int x, int y, int h) { return logotint(x, y, h, -1, 0, 0); }
+static int logotint(int x, int y, int h, int tr, int tg, int tb) { /* tr >= 0: the shape in one colour (the white of the tile icons) */
   int w; const unsigned char *q = logosz(h, &w); if (!q) return 0;
   for (int j = 0; j < h; j++) { int Y = y + j; if (Y < 0 || Y >= H) continue; uint32_t *p = (uint32_t *)(fb + (size_t)Y * ST);
-    for (int i = 0; i < w; i++) { const unsigned char *c = q + ((size_t)j * w + i) * 4; int X = x + i, a = c[3]; if (!a || X < 0 || X >= W) continue;
+    int l0 = w, l1 = -1; if (tr >= 0) for (int i = 0; i < w; i++) if (q[((size_t)j * w + i) * 4 + 3] >= 96) { if (l0 == w) l0 = i; l1 = i; } /* one colour: solid between the row's edges */
+    for (int i = 0; i < w; i++) { const unsigned char *c = q + ((size_t)j * w + i) * 4; int X = x + i, a = i >= l0 && i <= l1 ? 255 : c[3]; if (!a || X < 0 || X >= W) continue;
       uint32_t d = p[X]; int dr = d >> v.red.offset & 255, dg = d >> v.green.offset & 255, db = d >> v.blue.offset & 255;
-      p[X] = px(c[0] + dr * (255 - a) / 255, c[1] + dg * (255 - a) / 255, c[2] + db * (255 - a) / 255); } }
+      if (tr >= 0) p[X] = px(dr + (tr - dr) * a / 255, dg + (tg - dg) * a / 255, db + (tb - db) * a / 255);
+      else p[X] = px(c[0] + dr * (255 - a) / 255, c[1] + dg * (255 - a) / 255, c[2] + db * (255 - a) / 255); } }
   return w;
 }
 static int pick(uint32_t ch, FT_UInt *gi) { /* the face to draw ch with: pref first, then any, else a replacement mark */
@@ -767,7 +771,7 @@ static void homeclock(void) {
 }
 static void icon(int i, int cx, int cy, int fr, int fg, int fb_, int r, int g, int b) {
   static const char *ic[] = {"\xe2\x9c\xbb", "\xe2\x98\x8e", "\xe2\x9c\x89", "\xe2\x96\xb6", "\xe2\x99\xab", ">_", "", "\xe2\x9a\x99"}; /* the Cheat sheet tile draws the logo */
-  if (i == A_CHEAT) { int h = 130; logo(cx - logow(h) / 2, cy - h / 2 - 10, h); return; } /* the AltOS logo */
+  if (i == A_CHEAT) { int h = 130; logotint(cx - logow(h) / 2, cy - h / 2 - 10, h, fr, fg, fb_); return; } /* the AltOS logo, white like the other icons */
   utext(ic[i], cx, cy, i == A_TERM ? 90 : 110, fr, fg, fb_, r, g, b, 0);
 }
 static const char *sleepname(void) { static char b[16]; int q = sleeps[sleepi]; if (!q) return "Never"; snprintf(b, 16, q < 60 ? "%d sec" : "%d min", q < 60 ? q : q / 60); return b; }

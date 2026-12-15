@@ -100,7 +100,7 @@ bar();CK("Home in the bar goes home",page==PG_HOME);shot("home.png");CK("the log
 napp=0;item(A_TERM);CK("Terminal opens a shell window",page==PG_APP&&napp==1&&strstr(lastapp,"new-window -S -n shell"));bar();
 item(A_CLAUDE);CK("Claude selects window 0",page==PG_APP&&strstr(lastapp,"main:0"));bar();
 /* the Cheat sheet tile (it replaced Wi-Fi, which stays in Settings): the logo as its icon, a read-only page that scrolls */
-{int x,y,w,h;box(PG_HOME,A_CHEAT,&x,&y,&w,&h);CK("the logo is the Cheat sheet tile's icon",purple(x,y,x+w,y+180)>800);CK("and not on the other tiles",!purple(60,590,520,770)&&!purple(560,1200,1020,1380));
+{int x,y,w,h;box(PG_HOME,A_CHEAT,&x,&y,&w,&h);CK("the logo is the Cheat sheet tile's icon, in white like the others",!purple(x,y,x+w,y+h)&&lit(x+w/2-40,y+20,x+w/2+40,y+160)>2500);{int n=0;for(int yy=y+20;yy<y+160;yy++)for(int xx=x+w/2-40;xx<x+w/2+40;xx++){uint32_t d=((uint32_t*)(fb+(size_t)yy*ST))[xx];if((d&255)>200&&(d>>8&255)>200&&(d>>16&255)>190)n++;}CK("its pixels are white",n>800);}CK("and not on the other tiles",!purple(60,590,520,770)&&!purple(560,1200,1020,1380));
  int ok=1;for(int i=0;i<NT;i++)if(!strcmp(tname[i],"Wi-Fi"))ok=0;CK("no Wi-Fi tile on home",ok&&!strcmp(tname[A_CHEAT],"Cheat sheet"));}
 rename("./cheat.md","./cheat.md.real");napp=0;item(A_CHEAT);CK("Cheat sheet opens its page, no window",page==PG_CHEAT&&!napp);CK("a missing file says where it goes",ncl>0&&ncl<4&&lit(0,CY0,W,CY0+3*CH)>200);bar();
 rename("./cheat.md.real","./cheat.md");item(A_CHEAT);shot("cheat.png");CK("the cheat sheet is read",ncl>crows());CK("the logo by its title",purple(W-260,80,W-40,220)>300);NOINPUT("the cheat sheet sends nothing");

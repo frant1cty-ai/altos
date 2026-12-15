@@ -25,7 +25,7 @@ with an Alpine 3.24 (musl, busybox init) userland. There is no Android running.
    BEFORE killing processes, so `altos-down` must do it. The CPU governor is set to `schedutil` in `altos-rc`.
 4. `altos-ui` first plays the boot animation (`altos-splash`, once per boot: marker `/run/altos-splash`, off switch
    `/etc/altos/no-splash`, log `/var/log/altos-splash.log`, at most 25 s), then runs `altos-term` (screen, home screen, settings, keyboards), which runs tmux session `main` with `altos-session`
-   (Claude) in window 0. Home tiles open tmux windows: Texts (`texts`; the dialer's Contacts button opens it on its Contacts screen), YouTube (`youtube`), Spotify (`spotify`), Terminal (`shell`). Settings > Wi-Fi opens `wifi` (wifi-connect). The Cheat sheet tile (its icon is the
+   (Claude) in window 0. Home tiles open tmux windows: Texts (`texts`; the dialer's Contacts button opens it on its Contacts screen), YouTube (`youtube`), Spotify (`spotify`), Terminal (`shell`). Settings > Wi-Fi opens `wifi` (wifi-connect). The Cheat sheet tile (its icon is the white
    AltOS logo) opens no window: altos-term shows `/usr/share/altos/cheatsheet.md` (the repository's CHEATSHEET.md) read-only, drag to scroll.
 
 | File on the phone | Source | Purpose |
