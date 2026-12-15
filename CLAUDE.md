@@ -28,8 +28,8 @@ Read the safety rules before touching the phone.
 Installed on the phone and confirmed working by the user:
 - Bootloader unlocked; AltOS on userdata (p69, ext4 label `ALTOS`); `boot_b` holds `build/altos-boot.img`; slot b marked
   successful.
-- `altos-term` (`os/altos-term.c`): framebuffer terminal, home screen (Claude, Phone, Texts, YouTube, Terminal, Wi-Fi,
-  Settings), Settings page, phone-style and terminal keyboards, PIN lock, volume buttons and level bar, YouTube frames,
+- `altos-term` (`os/altos-term.c`): framebuffer terminal, home screen (Claude, Phone, Texts, YouTube, Spotify, Terminal,
+  Cheat sheet, Settings; Wi-Fi is in Settings), Settings page, phone-style and terminal keyboards, PIN lock, volume buttons and level bar, YouTube frames,
   dialer and call screens (shown over the lock screen), screen off 10 s into a call without locking. Purple accent
   (#9370DB, the `ACR/ACG/ACB` macros); warnings red. Each replaced binary on the phone is kept as `.good`.
 - Wi-Fi, Claude Code (signed in), clean shutdown (`altos-down`), `schedutil` CPU governor, `/etc/localtime` from the PC.
@@ -87,6 +87,14 @@ Installed 2026-12-14 and confirmed by the user on the real screen, branch `boot-
   PC preview: build natively, `ALTOS_SPLASH_FONTS=build/cc.A6Txtb/usr/share/fonts/dejavu altos-splash --frames DIR MS...`.
   Tests: altos-term 505 checks (6 for the logo, shown to fail on a broken copy). The double-buffered pan (yoffset 2160)
   and the hand-over to altos-term work on the phone. Backups: altos-term.good (12-hour build), .good-clock; altos-ui.good.
+
+Written and tested here, NOT installed on the phone yet (2026-12-15), branch `cheat-tile`:
+- The home screen's Wi-Fi tile is now a Cheat sheet tile whose icon is the AltOS logo drawn in white like the other icons (its sketched strokes kept) (Wi-Fi stays in Settings). Tapping it
+  shows `CHEATSHEET.md`, installed as `/usr/share/altos/cheatsheet.md`, on a read-only page inside altos-term (no tmux
+  window): drag to scroll, "< Home" to leave; never drawn or scrolled while locked. Build `tools/mkbins.sh`, install
+  `tools/install-cheat.sh` (altos-term + the file; old altos-term.good moves to .good-12h), reboot.
+  Tests: altos-term 527 checks (22 for the tile and page, including a hostile file; the lock check was shown to fail on a
+  broken copy). `tools/uitest.sh` now copies CHEATSHEET.md beside the test.
 
 Written and tested here, NOT installed yet (2026-12-15), branch `signal-meters`: cell and Wi-Fi signal meters in the status bar
 (altos-term + altos-phoned; see os/CLAUDE.md). Install with the next altos-term install (altos-term and altos-phoned, reboot).

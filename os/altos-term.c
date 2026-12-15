@@ -90,6 +90,9 @@
 #ifndef WALL_FILE /* a photo wallpaper: AP01 like the photo viewer, made by altos-wallpaper (root, 0600) */
 #define WALL_FILE "/var/lib/altos/wallpaper"
 #endif
+#ifndef CHEAT_FILE /* the command cheat sheet (CHEATSHEET.md in the repository), shown read-only by the Cheat sheet tile */
+#define CHEAT_FILE "/usr/share/altos/cheatsheet.md"
+#endif
 #include "contacts.h"
 #include "altos-logo.h"
 
@@ -112,8 +115,8 @@ static uint8_t *fb; static struct fb_var_screeninfo v;
 static FT_Library ftl; static FT_Face face[2]; static int nface, base;
 static VTerm *vt; static VTermScreen *vs; static VTermPos cur; static int curvis = 1, dirty = 1;
 static int shift, ctrl, alt, sym, hidden, ui; /* ui: 0 normal, else a PIN screen (6: powering off) */
-enum { PG_APP, PG_HOME, PG_SET, PG_PHONE }; static int page = PG_HOME, pgen;
-enum { A_CLAUDE, A_PHONE, A_TEXTS, A_TUBE, A_MUSIC, A_TERM, A_WIFI, A_SET, A_LOCK, A_OFF, A_N }; /* home items */
+enum { PG_APP, PG_HOME, PG_SET, PG_PHONE, PG_CHEAT }; static int page = PG_HOME, pgen;
+enum { A_CLAUDE, A_PHONE, A_TEXTS, A_TUBE, A_MUSIC, A_TERM, A_CHEAT, A_SET, A_LOCK, A_OFF, A_N }; /* home items */
 #define NT 8 /* home tiles */
 enum { P_PAD = 0, P_DEL = 12, P_CALL, P_CONT, P_REC, P_N = P_REC + 3 }; /* phone page items: 12 keys, delete, call, contacts, 3 recent calls */
 /* calls, as reported by altos-phoned. cs: 0 no call, 1 a call is ringing in, 2 in a call. While cs != 0 the call screen
@@ -144,12 +147,15 @@ static const unsigned char *logosz(int h, int *w) {
   *w = sw[k]; return sc[k];
 }
 static int logow(int h) { int w; logosz(h, &w); return w; }
-static int logo(int x, int y, int h) {
+static int logotint(int x, int y, int h, int tr, int tg, int tb);
+static int logo(int x, int y, int h) { return logotint(x, y, h, -1, 0, 0); }
+static int logotint(int x, int y, int h, int tr, int tg, int tb) { /* tr >= 0: the drawing in one colour (the white of the tile icons), its sketched strokes kept */
   int w; const unsigned char *q = logosz(h, &w); if (!q) return 0;
   for (int j = 0; j < h; j++) { int Y = y + j; if (Y < 0 || Y >= H) continue; uint32_t *p = (uint32_t *)(fb + (size_t)Y * ST);
     for (int i = 0; i < w; i++) { const unsigned char *c = q + ((size_t)j * w + i) * 4; int X = x + i, a = c[3]; if (!a || X < 0 || X >= W) continue;
       uint32_t d = p[X]; int dr = d >> v.red.offset & 255, dg = d >> v.green.offset & 255, db = d >> v.blue.offset & 255;
-      p[X] = px(c[0] + dr * (255 - a) / 255, c[1] + dg * (255 - a) / 255, c[2] + db * (255 - a) / 255); } }
+      if (tr >= 0) p[X] = px(dr + (tr - dr) * a / 255, dg + (tg - dg) * a / 255, db + (tb - db) * a / 255);
+      else p[X] = px(c[0] + dr * (255 - a) / 255, c[1] + dg * (255 - a) / 255, c[2] + db * (255 - a) / 255); } }
   return w;
 }
 static int pick(uint32_t ch, FT_UInt *gi) { /* the face to draw ch with: pref first, then any, else a replacement mark */
@@ -520,7 +526,7 @@ static void status(int force) {
   { int my = (TOPY - 6 - MH) / 2, mx = W - 14 - MW; cellmeter(mx, my, MH, csig > 0 && strcmp(crat, "-") ? csig : 0); wifimeter(mx + 44 + 18, my, MH, ws < 0 ? 0 : ws); }
   text(t, W - 14 - MW - 18 - (int)strlen(t) * CW, 11, bad ? 240 : 200, bad ? 100 : 196, bad ? 100 : 186); if (!ui && !cs && page != PG_HOME) text("< Home", 14, 11, ACR2, ACG2, ACB2);
   else if (!cs && (ui == 1 || (!ui && page == PG_HOME))) { int lw = logo(16, 9, TOPY - 24); text("AltOS", 16 + lw + 10, 11, ACR2, ACG2, ACB2); } /* the logo where "< Home" goes elsewhere */
-  if (wch && !ui) drawitem(page == PG_HOME ? A_WIFI : S_WIFI, 0);
+  if (wch && !ui && page == PG_SET) drawitem(S_WIFI, 0);
   dirty = 1;
 }
 static char pin[9], pin1[9], msg[48]; static int pinl, fails; static long until; /* until: end of the wrong-PIN delay */
@@ -765,8 +771,9 @@ __attribute__((unused)) static void spawn(const char *cmd) { /* run a command th
 }
 /* ---- home screen and settings. Drawn and handled only while unlocked (ui == 0); every action happens on release. ---- */
 #define WIFI_CMD "exec tmux new-window -S -n wifi 'wifi-connect; echo; echo Done. Tap Home at the top left.; read x'"
-static const char *tname[] = {"Claude", "Phone", "Texts", "YouTube", "Spotify", "Terminal", "Wi-Fi", "Settings"};
+static const char *tname[] = {"Claude", "Phone", "Texts", "YouTube", "Spotify", "Terminal", "Cheat sheet", "Settings"};
 static int box(int pg, int i, int *x, int *y, int *w, int *h) {
+  if (pg == PG_CHEAT) return 0; /* no items: the whole page scrolls */
   if (pg == PG_HOME) { if (i < NT) { *x = 60 + i % 2 * 500; *y = 590 + i / 2 * 305; *w = 460; *h = 280; }
     else { *x = 60 + (i - NT) * 500; *y = 1880; *w = 460; *h = 160; } return i >= 0 && i < A_N; }
   if (pg == PG_PHONE) {
@@ -779,7 +786,7 @@ static int box(int pg, int i, int *x, int *y, int *w, int *h) {
   *x = 0; *y = 230 + i * 160; *w = W; *h = 160; return i >= 0 && i < S_N;
 }
 static int itemat(int x, int y) {
-  int n = page == PG_HOME ? A_N : page == PG_PHONE ? P_N : S_OFF + 1;
+  int n = page == PG_HOME ? A_N : page == PG_PHONE ? P_N : page == PG_CHEAT ? 0 : S_OFF + 1;
   for (int i = 0; i < n; i++) { int bx, by, bw, bh; if (box(page, i, &bx, &by, &bw, &bh) && x >= bx && x < bx + bw && y >= by && y < by + bh) return i; }
   return -1;
 }
@@ -795,17 +802,15 @@ static void homeclock(void) {
   utext(a, W / 2, 300, 190, 240, 238, 230, BG3, 0); utext(b, W / 2, 470, 44, bgon() ? 214 : 165, bgon() ? 210 : 160, bgon() ? 200 : 150, BG3, 0); dirty = 1;
 }
 static void icon(int i, int cx, int cy, int fr, int fg, int fb_, int r, int g, int b) {
-  static const char *ic[] = {"\xe2\x9c\xbb", "\xe2\x98\x8e", "\xe2\x9c\x89", "\xe2\x96\xb6", "\xe2\x99\xab", ">_", "", "\xe2\x9a\x99"};
-  if (i != A_WIFI) { utext(ic[i], cx, cy, i == A_TERM ? 90 : 110, fr, fg, fb_, r, g, b, 0); return; }
-  for (int dy = -100; dy <= 0; dy++) for (int dx = -100; dx <= 100; dx++) { /* three arcs and a dot */
-    int d = dx * dx + dy * dy, arc = abs(dx) <= -dy && ((d >= 34 * 34 && d <= 48 * 48) || (d >= 62 * 62 && d <= 76 * 76) || (d >= 90 * 90 && d <= 100 * 100));
-    if (arc || d <= 14 * 14) rect(cx + dx, cy + 48 + dy, 1, 1, fr, fg, fb_); }
+  static const char *ic[] = {"\xe2\x9c\xbb", "\xe2\x98\x8e", "\xe2\x9c\x89", "\xe2\x96\xb6", "\xe2\x99\xab", ">_", "", "\xe2\x9a\x99"}; /* the Cheat sheet tile draws the logo */
+  if (i == A_CHEAT) { int h = 130; logotint(cx - logow(h) / 2, cy - h / 2 - 10, h, fr, fg, fb_); return; } /* the AltOS logo, white like the other icons */
+  utext(ic[i], cx, cy, i == A_TERM ? 90 : 110, fr, fg, fb_, r, g, b, 0);
 }
 static const char *sleepname(void) { static char b[16]; int q = sleeps[sleepi]; if (!q) return "Never"; snprintf(b, 16, q < 60 ? "%d sec" : "%d min", q < 60 ? q : q / 60); return b; }
 #define SLX 460
 static void drawphitem(int i, int down);
 static void drawitem(int i, int down) {
-  int x, y, w, h; if (ui || cs || page == PG_APP || !box(page, i, &x, &y, &w, &h)) return;
+  int x, y, w, h; if (ui || cs || page == PG_APP || page == PG_CHEAT || !box(page, i, &x, &y, &w, &h)) return;
   if (page == PG_PHONE) { drawphitem(i, down); return; }
   bgfill(x, y, w, h); dirty = 1;
   if ((page == PG_HOME && i == A_OFF) || (page == PG_SET && i == S_OFF) || (page == PG_HOME && i == A_LOCK)) { /* buttons */
@@ -818,7 +823,7 @@ static void drawitem(int i, int down) {
     rrectr(x, y, w, h, 36, r, g, b); icon(i, x + w / 2, y + 100, fr, fg, fb_, r, g, b);
     utext(tname[i], x + w / 2, y + 196, 40, fr, fg, fb_, r, g, b, 0);
     char mb[24] = ""; if (i == A_PHONE && pmissed) snprintf(mb, 24, "%d missed", pmissed); if (i == A_TEXTS && tunread) snprintf(mb, 24, "%d new", tunread);
-    const char *sub = i == A_PHONE || i == A_TEXTS ? mb : i == A_TUBE && vsock >= 0 ? "Open" : i == A_WIFI ? (wifiup() ? "Connected" : "Not connected") : "";
+    const char *sub = i == A_PHONE || i == A_TEXTS ? mb : i == A_TUBE && vsock >= 0 ? "Open" : "";
     int red = (i == A_PHONE && pmissed) || (i == A_TEXTS && tunread); utext(sub, x + w / 2, y + 242, 28, red ? 240 : c ? 230 : 165, red ? 115 : c ? 220 : 160, red ? 120 : c ? 250 : 150, r, g, b, 0); return; }
   int bg = down ? 38 : 20, cy = y + h / 2, has = haspin(); char val[32] = "";
   rect(x, y, w, h - 1, bg, bg, bg - 1); rect(60, y + h - 1, W - 120, 1, 58, 57, 54);
@@ -1023,6 +1028,106 @@ static void callup(struct touch *t) { /* a released tap on the call screen */
   if (b == 2) { phsend(pmuted ? "MUTE off" : "MUTE on"); return; }
   if (!c) return; snprintf(m, 24, "%s %d", b == 1 ? "ANSWER" : "END", c->id); phsend(m);
 }
+/* ---- the cheat sheet (Cheat sheet tile): CHEAT_FILE, a small Markdown file, read when the tile is tapped and shown
+   read-only in the monospace font, wrapped to the screen. Headings, code (``` blocks and a table row's first cell),
+   text, bullets and rules; tables become the command on one line and its meaning indented under it. A drag scrolls. ---- */
+#define CMAXW 64
+#define CMAXL 2000
+#define CY0 240 /* top of the text: under the page title */
+enum { CK_TEXT, CK_HEAD, CK_CODE, CK_RULE };
+struct cline { unsigned char k, n; uint32_t c[CMAXW]; };
+static struct cline *cl; static int ncl, ctop;
+static int cwid(void) { int n = (W - 72) / CW - 1; return n < 8 ? 8 : n > CMAXW ? CMAXW : n; } /* columns, one left for the scroll bar */
+static int crows(void) { return (H - CY0 - 24) / CH; }
+static void cadd(int k, const uint32_t *c, int n) { if (ncl >= CMAXL) return; struct cline *l = &cl[ncl++]; l->k = k; l->n = n > CMAXW ? CMAXW : n; if (n) memcpy(l->c, c, l->n * 4); }
+static void cgap(void) { if (ncl && (cl[ncl - 1].n || cl[ncl - 1].k == CK_RULE)) cadd(CK_TEXT, 0, 0); }
+/* wraps cp[0..n) at width: text breaks at spaces with ind columns of hanging indent; code breaks anywhere, continued two further in */
+static void cwrap(int k, const uint32_t *cp, int n, int ind) {
+  int w = cwid(), first = 1; uint32_t b[CMAXW];
+  while (n > 0 && ncl < CMAXL) {
+    int pre = first ? 0 : (k == CK_CODE ? 2 : ind); if (pre > w / 2) pre = w / 2; int room = w - pre, take = n;
+    if (take > room) { take = room; int s = room; while (s > 0 && cp[s] != ' ') s--; if (s > (k == CK_CODE ? room / 2 : 2)) take = s; } /* at a space if one is near */
+    for (int i = 0; i < pre; i++) b[i] = ' '; memcpy(b + pre, cp, take * 4); cadd(k, b, pre + take);
+    cp += take; n -= take; while (n > 0 && *cp == ' ' && (k != CK_CODE || take < room)) { cp++; n--; } first = 0;
+  }
+}
+/* one Markdown span: drops ** and `, the emoji variation selector and control characters, turns \| into | */
+static int cspan(const char *s, int len, uint32_t *cp, int max, int code) {
+  char t[1024]; int m = 0;
+  for (int i = 0; i < len && m < (int)sizeof t - 1; i++) {
+    if (!code && s[i] == '*' && i + 1 < len && s[i + 1] == '*') { i++; continue; }
+    if (!code && s[i] == '`') continue;
+    if (s[i] == '\\' && i + 1 < len && s[i + 1] == '|') continue;
+    t[m++] = s[i] == '\t' ? ' ' : s[i];
+  }
+  t[m] = 0; uint32_t u[1024]; int n = utf8(t, u, 1024), k = 0;
+  while (n > 0 && u[n - 1] == ' ') n--; int i = 0; while (i < n && u[i] == ' ' && !code) i++;
+  for (; i < n && k < max; i++) if (u[i] >= 32 && u[i] != 127 && !(u[i] >= 0x80 && u[i] < 0xa0) && u[i] != 0xfe0f && !(u[i] >= 0x200b && u[i] <= 0x200f) && !(u[i] >= 0x202a && u[i] <= 0x202e) && !(u[i] >= 0x2066 && u[i] <= 0x2069)) cp[k++] = u[i];
+  return k;
+}
+static int cplain(const char *s) { /* a line that carries on the text above it */
+  while (*s == ' ') s++; return *s && *s != '#' && *s != '|' && strncmp(s, "```", 3) && strcmp(s, "---") && strcmp(s, "***") && !((*s == '-' || *s == '*') && s[1] == ' ');
+}
+static int csep(const char *s) { int dash = 0; for (; *s; s++) { if (*s == '-') dash = 1; else if (*s != '|' && *s != ':' && *s != ' ') return 0; } return dash; } /* |---|---| */
+static void cline1(char *s, const char *next, int *fence) {
+  uint32_t cp[1024]; int n;
+  if (!strncmp(s, "```", 3)) { *fence = !*fence; return; }
+  if (*fence) { n = cspan(s, strlen(s), cp, 1024, 1); cwrap(CK_CODE, cp, n, 0); return; }
+  char *p = s; while (*p == ' ') p++;
+  if (!*p) { cgap(); return; }
+  if (p[0] == '#') { int h = 0; while (p[h] == '#') h++; if (h == 1) return; /* the file's own title: the page has one */
+    cgap(); n = cspan(p + h, strlen(p + h), cp, 1024, 0); cwrap(CK_HEAD, cp, n, 0); return; }
+  if (!strcmp(p, "---") || !strcmp(p, "***")) { cgap(); cadd(CK_RULE, 0, 0); return; }
+  if (*p == '|') {
+    if (csep(p) || (next && csep(next))) return; /* the separator and the header row above it */
+    char *c = p + 1, *cell[8]; int nc = 0;
+    while (*c && nc < 8) { cell[nc++] = c; while (*c && !(*c == '|' && c[-1] != '\\')) c++; if (*c) *c++ = 0; }
+    if (nc && !*cell[nc - 1]) nc--;
+    for (int i = 0; i < nc; i++) { int code = i == 0 && strchr(cell[i], '`'); n = cspan(cell[i], strlen(cell[i]), cp, 1024, 0);
+      if (i == 0) cwrap(code ? CK_CODE : CK_TEXT, cp, n, 2);
+      else { uint32_t q[1026]; q[0] = q[1] = ' '; memcpy(q + 2, cp, n * 4); cwrap(CK_TEXT, q, n + 2, 4); } }
+    return;
+  }
+  if ((p[0] == '-' || p[0] == '*') && p[1] == ' ') { cp[0] = 0x2022; cp[1] = ' '; n = cspan(p + 2, strlen(p + 2), cp + 2, 1022, 0); cwrap(CK_TEXT, cp, n + 2, 2); return; }
+  n = cspan(p, strlen(p), cp, 1024, 0); cwrap(CK_TEXT, cp, n, 0);
+}
+static void cload(void) {
+  ctop = 0; ncl = 0; if (!cl && !(cl = malloc(sizeof *cl * CMAXL))) return;
+  static char buf[128 * 1024]; int fd = open(CHEAT_FILE, O_RDONLY | O_CLOEXEC | O_NOFOLLOW), len = 0;
+  if (fd >= 0) { struct stat st; if (!fstat(fd, &st) && S_ISREG(st.st_mode)) { ssize_t k; while (len < (int)sizeof buf - 1 && (k = read(fd, buf + len, sizeof buf - 1 - len)) > 0) len += k; } close(fd); }
+  if (len <= 0) { uint32_t cp[128]; int n = utf8("No cheat sheet yet: it goes in " CHEAT_FILE, cp, 128); cwrap(CK_TEXT, cp, n, 0); return; }
+  buf[len] = 0; for (int i = 0; i < len; i++) if (!buf[i]) buf[i] = ' ';
+  int fence = 0; char *s = buf;
+  while (s && *s && ncl < CMAXL) {
+    char *e = strchr(s, '\n'); if (e) *e = 0; char *next = e ? e + 1 : 0;
+    size_t l = strlen(s); if (l && s[l - 1] == '\r') s[--l] = 0;
+    char *q = s; while (*q == ' ') q++;
+    if (!fence && *q && *q != '#' && *q != '|' && strncmp(q, "```", 3)) /* text: join the lines of a paragraph */
+      while (next && l < 1000) { char *ne = strchr(next, '\n'); if (ne) *ne = 0; size_t nl = strlen(next); if (nl && next[nl - 1] == '\r') next[--nl] = 0;
+        if (!cplain(next)) { if (ne) *ne = '\n'; break; }
+        char *t = next; while (*t == ' ') t++; s[l++] = ' '; memmove(s + l, t, strlen(t) + 1); l = strlen(s); next = ne ? ne + 1 : 0; }
+    char nb[1024] = ""; if (next) { char *ne = strchr(next, '\n'); size_t nl = ne ? (size_t)(ne - next) : strlen(next); if (nl > sizeof nb - 1) nl = sizeof nb - 1; memcpy(nb, next, nl); nb[nl] = 0; }
+    char *np = nb; while (*np == ' ') np++;
+    if (l > 1000) s[1000] = 0;
+    cline1(s, next ? np : 0, &fence); s = next;
+  }
+  while (ncl && !cl[ncl - 1].n && cl[ncl - 1].k != CK_RULE) ncl--;
+}
+static void cdraw(void) {
+  if (ui || cs || page != PG_CHEAT) return;
+  int rows = crows(), w = cwid(), x = 36; rect(0, CY0, W, H - CY0, 20, 20, 19);
+  for (int r = 0; r < rows && ctop + r < ncl; r++) {
+    struct cline *l = &cl[ctop + r]; int y = CY0 + r * CH;
+    if (l->k == CK_RULE) { rect(x, y + CH / 2, w * CW, 2, 58, 57, 54); continue; }
+    int code = l->k == CK_CODE, br = code ? 36 : 20, bg = code ? 35 : 20, bb = code ? 33 : 19;
+    if (code) rect(x - 8, y, w * CW + 16, CH, br, bg, bb);
+    int fr = l->k == CK_HEAD ? ACR2 : code ? 234 : 190, fg = l->k == CK_HEAD ? ACG2 : code ? 230 : 186, fb_ = l->k == CK_HEAD ? ACB2 : code ? 222 : 176;
+    for (int i = 0; i < l->n; i++) if (l->c[i] != ' ') { if (!special(l->c[i], x + i * CW, y, fr, fg, fb_)) glyph(l->c[i], x + i * CW, y, CW, base, fr, fg, fb_, br, bg, bb); }
+  }
+  if (ncl > rows) { int th = H - CY0 - 24, bh = th * rows / ncl, by = CY0 + th * ctop / ncl; if (bh < 40) bh = 40; if (by + bh > CY0 + th) by = CY0 + th - bh; rrectr(W - 18, by, 8, bh, 4, 110, 108, 102); }
+  dirty = 1;
+}
+static void cscroll(int d) { if (ui || cs || page != PG_CHEAT) return; int mx = ncl - crows(); if (mx < 0) mx = 0; int t = ctop + d; t = t < 0 ? 0 : t > mx ? mx : t; if (t != ctop) { ctop = t; cdraw(); } }
 static void redraw(void) {
   if (ui) { if (ui != 6) drawpin(); return; }
   if (cs) { drawcall(1); return; }
@@ -1031,6 +1136,7 @@ static void redraw(void) {
   if (page == PG_APP && pshow) pdraw();
   else if (page == PG_APP) { VTermRect all = {0, ROWS, 0, COLS}; vterm_screen_flush_damage(vs); damage(all, 0); drawkb(); }
   else if (page == PG_PHONE) { for (int i = 0; i < P_N; i++) drawphitem(i, 0); drawnumber(); }
+  else if (page == PG_CHEAT) { utext("Cheat sheet", 60, 150, 60, 240, 238, 230, 20, 20, 19, 1); logo(W - 60 - logow(120), 90, 120); cdraw(); }
   else { if (page == PG_SET) { utext("Settings", 60, 150, 60, 240, 238, 230, 20, 20, 19, 1); logo(W - 60 - logow(120), 90, 120);
       utext("AltOS \xc2\xb7 Developed by Thomas Booth-MacLean", W / 2, 2100, 28, 165, 160, 150, 20, 20, 19, 0); }
     for (int i = 0; i <= S_OFF; i++) drawitem(i, 0); }
@@ -1055,7 +1161,7 @@ static void act(int i) {
     case A_TUBE: mtalk("playpause\n", M_IFPLAYING); setpage(PG_APP); if (vsock < 0) vstart(); /* one player on the speaker at a time */ else OPEN_APP("exec tmux select-window -t main:youtube"); return;
     case A_MUSIC: if (vsock >= 0) vsend(V_STOP, 0); setpage(PG_APP); OPEN_APP(MUSIC_CMD); msync_until = now() + 120000; msync_next = 0; mtick(); return;
     case A_TERM: setpage(PG_APP); OPEN_APP("exec tmux new-window -S -n shell 'exec bash -l'"); return;
-    case A_WIFI: setpage(PG_APP); OPEN_APP(WIFI_CMD); return;
+    case A_CHEAT: cload(); setpage(PG_CHEAT); return;
     case A_SET: setpage(PG_SET); return;
     case A_PHONE: setpage(PG_PHONE); return;
     case A_LOCK: drawitem(i, 0); setpower(0); return;
@@ -1074,10 +1180,13 @@ static void act(int i) {
 }
 static void pgdown(struct touch *t) {
   t->text = 3; t->done = 1; t->gen = pgen; t->sp = itemat(t->x, t->y);
+  if (page == PG_CHEAT) { t->sp = -1; t->py = t->y; return; } /* a drag scrolls; py: where the last whole line was taken */
   if (t->sp < 0) return;
   if (page == PG_SET && t->sp == S_BRIGHT) bright_at(t->x); else drawitem(t->sp, 1);
 }
-static void pgmove(struct touch *t) { if (t->gen == pgen && !ui && on && page == PG_SET && t->sp == S_BRIGHT) bright_at(t->x); }
+static void pgmove(struct touch *t) {
+  if (page == PG_CHEAT) { if (t->gen == pgen && !ui && !cs && on) { int d = (t->py - t->y) / CH; if (d) { t->py -= d * CH; cscroll(d); } } return; }
+  if (t->gen == pgen && !ui && on && page == PG_SET && t->sp == S_BRIGHT) bright_at(t->x); }
 static void pgup(struct touch *t) {
   int i = t->sp; if (t->gen != pgen || ui || cs || !on || page == PG_APP || i < 0) return;
   if (page == PG_SET && i == S_BRIGHT) { saveui(); drawitem(i, 0); return; }
