@@ -85,6 +85,7 @@
 #define WALL_FILE "/var/lib/altos/wallpaper"
 #endif
 #include "contacts.h"
+#include "altos-logo.h"
 
 #define CW 18
 #define CH 36
@@ -124,6 +125,26 @@ static void rect(int x, int y, int w, int h, int r, int g, int b) {
   if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; }
   if (x + w > W) w = W - x; if (y + h > H) h = H - y;
   for (int j = 0; j < h; j++) { uint32_t *p = (uint32_t *)(fb + (size_t)(y + j) * ST) + x; for (int i = 0; i < w; i++) p[i] = c; }
+}
+/* The AltOS logo (os/altos-logo.h): logosz gives it h pixels tall (kept once scaled, a few sizes), logo draws it with its
+   top left at (x, y), blended over what is on screen. Both return its width, 0 if it cannot be made. */
+static const unsigned char *logosz(int h, int *w) {
+  static unsigned char *src, *sc[4]; static int sh[4], sw[4];
+  *w = 0; if (!src && (src = malloc(LOGO_W * LOGO_H * 4))) logo_decode(src);
+  if (!src || h < 4) return 0;
+  int k = 0; while (k < 4 && sc[k] && sh[k] != h) k++;
+  if (k == 4) { k = 3; free(sc[3]); sc[3] = 0; }
+  if (!sc[k]) { sc[k] = logo_scale(src, h, &sw[k]); sh[k] = h; if (!sc[k]) return 0; }
+  *w = sw[k]; return sc[k];
+}
+static int logow(int h) { int w; logosz(h, &w); return w; }
+static int logo(int x, int y, int h) {
+  int w; const unsigned char *q = logosz(h, &w); if (!q) return 0;
+  for (int j = 0; j < h; j++) { int Y = y + j; if (Y < 0 || Y >= H) continue; uint32_t *p = (uint32_t *)(fb + (size_t)Y * ST);
+    for (int i = 0; i < w; i++) { const unsigned char *c = q + ((size_t)j * w + i) * 4; int X = x + i, a = c[3]; if (!a || X < 0 || X >= W) continue;
+      uint32_t d = p[X]; int dr = d >> v.red.offset & 255, dg = d >> v.green.offset & 255, db = d >> v.blue.offset & 255;
+      p[X] = px(c[0] + dr * (255 - a) / 255, c[1] + dg * (255 - a) / 255, c[2] + db * (255 - a) / 255); } }
+  return w;
 }
 static int pick(uint32_t ch, FT_UInt *gi) { /* the face to draw ch with: pref first, then any, else a replacement mark */
   if (pref < nface && (*gi = FT_Get_Char_Index(face[pref], ch))) return pref;
@@ -465,6 +486,7 @@ static void status(int force) {
   int wch = strcmp(t, stold) && !force; strcpy(stold, t); rect(0, 0, W, TOPY - 6, 38, 37, 35);
   int bad = (cap >= 0 && cap <= 15 && !chg) || hot >= 70 || bt >= 45;
   text(t, W - 14 - (int)strlen(t) * CW, 11, bad ? 240 : 200, bad ? 100 : 196, bad ? 100 : 186); if (!ui && !cs && page != PG_HOME) text("< Home", 14, 11, ACR2, ACG2, ACB2);
+  else if (!cs && (ui == 1 || (!ui && page == PG_HOME))) { int lw = logo(16, 9, TOPY - 24); text("AltOS", 16 + lw + 10, 11, ACR2, ACG2, ACB2); } /* the logo where "< Home" goes elsewhere */
   if (wch && !ui) drawitem(page == PG_HOME ? A_WIFI : S_WIFI, 0);
   dirty = 1;
 }
@@ -699,7 +721,7 @@ static void vheat(int hot) { if (vsock < 0) return; if (hot >= 57 && !vhot) { vh
 static void poweroff_tap(void) { /* two separate taps, 0.4 to 4 s apart */
   long d = now() - offt; if (offt && d < 400) return;
   if (!offt || d > 4000) { offt = now(); drawitem(page == PG_HOME ? A_OFF : S_OFF, 0); return; }
-  offt = 0; saveui(); dropt(); vblock(); vend(); ui = 6; rect(0, 0, W, H, 20, 20, 19); ctext("Powering off...", H / 2, 48, 234, 230, 222); dirty = 1; v.yoffset = 0; ioctl(fbd, FBIOPAN_DISPLAY, &v); POWEROFF();
+  offt = 0; saveui(); dropt(); vblock(); vend(); ui = 6; rect(0, 0, W, H, 20, 20, 19); logo(W / 2 - logow(380) / 2, H / 2 - 520, 380); ctext("Powering off...", H / 2, 48, 234, 230, 222); dirty = 1; v.yoffset = 0; ioctl(fbd, FBIOPAN_DISPLAY, &v); POWEROFF();
 }
 static void offtick(void) { if (offt && now() - offt > 4000) { offt = 0; if (!ui) drawitem(page == PG_HOME ? A_OFF : S_OFF, 0); } }
 __attribute__((unused)) static void spawn(const char *cmd) { /* run a command that outlives nothing of ours: no shared descriptors, no zombie */
@@ -973,7 +995,9 @@ static void redraw(void) {
   if (page == PG_APP && pshow) pdraw();
   else if (page == PG_APP) { VTermRect all = {0, ROWS, 0, COLS}; vterm_screen_flush_damage(vs); damage(all, 0); drawkb(); }
   else if (page == PG_PHONE) { for (int i = 0; i < P_N; i++) drawphitem(i, 0); drawnumber(); }
-  else { if (page == PG_SET) utext("Settings", 60, 150, 60, 240, 238, 230, 20, 20, 19, 1); for (int i = 0; i <= S_OFF; i++) drawitem(i, 0); }
+  else { if (page == PG_SET) { utext("Settings", 60, 150, 60, 240, 238, 230, 20, 20, 19, 1); logo(W - 60 - logow(120), 90, 120);
+      utext("AltOS \xc2\xb7 Developed by Thomas Booth-MacLean", W / 2, 2100, 28, 165, 160, 150, 20, 20, 19, 0); }
+    for (int i = 0; i <= S_OFF; i++) drawitem(i, 0); }
   dirty = 1;
 }
 static void setpage(int p) {

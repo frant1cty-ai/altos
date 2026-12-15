@@ -32,6 +32,9 @@ static void dn(int s,int c){find(c,&T[s].x,&T[s].y);tdown(&T[s]);}
 static void tap(int c){dn(0,c);tup(&T[0]);}
 #define CK0(n,c) do{int o_=!!(c);printf("%s %s\n",o_?"ok  ":"FAIL",n);if(!o_)tfail++;}while(0)
 static uint8_t *snap(void){uint8_t*p=malloc((size_t)ST*H);memcpy(p,fb,(size_t)ST*H);return p;}
+/* pixels of the logo's purple (not the accent colour of tiles or text) in a box */
+static int purple(int x0,int y0,int x1,int y1){int n=0;for(int y=y0;y<y1;y++)for(int x=x0;x<x1;x++){uint32_t d=((uint32_t*)(fb+(size_t)y*ST))[x];int r=d>>v.red.offset&255,g=d>>v.green.offset&255,b=d>>v.blue.offset&255;if(b>200&&r>120&&g<170&&b-g>120)n++;}return n;}
+static int lit(int x0,int y0,int x1,int y1){int n=0;uint32_t bg=px(20,20,19);for(int y=y0;y<y1;y++)for(int x=x0;x<x1;x++)if(((uint32_t*)(fb+(size_t)y*ST))[x]!=bg)n++;return n;}
 /* a stand-in for ncspot: on each connection it sends ./mstate as the status line, then logs what it is sent to ./music.log */
 static pid_t mserve(void){unlink(MUSIC_SOCK);int s=socket(AF_UNIX,SOCK_STREAM,0);struct sockaddr_un a={.sun_family=AF_UNIX};strcpy(a.sun_path,MUSIC_SOCK);if(bind(s,(void*)&a,sizeof a)||listen(s,8))return -1;
  pid_t p=fork();if(p){close(s);return p;}signal(SIGPIPE,SIG_IGN);for(;;){int c=accept(s,0,0);if(c<0)continue;char st[2048]="";FILE*f=fopen("./mstate","r");if(f){if(!fgets(st,sizeof st,f))st[0]=0;fclose(f);}if(write(c,st,strlen(st))<0){}
@@ -89,7 +92,8 @@ CK("extra row off gives the terminal more rows",ROWS==(H-(4*165+30)-TOPY)/CH);ex
 tap(K_KBD);CK("Term key switches back to the terminal keyboard",kbmode==1&&KBY==H-858);{char b[40];rdstr(UI_FILE,b,40);CK("keyboard choice is saved",!strcmp(b,"200 2 1 1 6 1 0"));}
 unlink(PIN_FILE);unlink(FAIL_FILE);unlink(UI_FILE);vterm_screen_flush_damage(vs);leave();
 /* home and settings */
-bar();CK("Home in the bar goes home",page==PG_HOME);shot("home.png");NOINPUT("home sends nothing");
+CK("no logo in the bar of the terminal page",page==PG_APP&&!purple(0,0,300,TOPY-6));
+bar();CK("Home in the bar goes home",page==PG_HOME);shot("home.png");CK("the logo is in the bar on home",purple(0,0,120,TOPY-6)>30);NOINPUT("home sends nothing");
 {uint8_t*a=snap();vterm_input_write(vt,"\033[2J\033[HSECRET-OUTPUT\r\nmore",28);vterm_screen_flush_damage(vs);uint8_t*b=snap();CK("terminal output never draws over home",!memcmp(a+(size_t)ST*TOPY,b+(size_t)ST*TOPY,(size_t)ST*(H-TOPY)));free(a);free(b);}
 {int ok=1;for(int i=0;i<A_N;i++){int x,y,w,h;box(PG_HOME,i,&x,&y,&w,&h);if(itemat(x+w/2,y+h/2)!=i||itemat(x+1,y+1)!=i||itemat(x+w-1,y+h-1)!=i)ok=0;}CK("every home tile is where it is drawn",ok);}
 napp=0;item(A_TERM);CK("Terminal opens a shell window",page==PG_APP&&napp==1&&strstr(lastapp,"new-window -S -n shell"));bar();
@@ -108,7 +112,7 @@ mstate("Playing");muid=getuid()+1;mclear();CK("a socket owned by anyone else is 
 mclear();item(A_TUBE);CK("YouTube pauses playing music first",mhas("playpause\n"));bar();vend();
 mstate("Paused");mclear();item(A_TUBE);CK("but leaves paused music alone",mquiet());bar();vend();
 {int x,y,w,h;box(PG_HOME,A_TERM,&x,&y,&w,&h);napp=0;T[0].x=x+20;T[0].y=y+20;tdown(&T[0]);T[0].y=y-100;tmove(&T[0]);tup(&T[0]);CK("sliding off a tile opens nothing",!napp&&page==PG_HOME);}
-item(A_SET);CK("Settings opens",page==PG_SET);shot("settings.png");
+item(A_SET);CK("Settings opens",page==PG_SET);shot("settings.png");CK("the logo on Settings",purple(W-260,80,W-40,220)>300&&!purple(0,0,300,TOPY-6));CK("the credit line on Settings",lit(0,2080,W,2120)>500);
 {int ok=1;for(int i=0;i<S_N;i++){int x,y,w,h;box(PG_SET,i,&x,&y,&w,&h);if(itemat(x+w/2,y+h/2)!=i)ok=0;}CK("every settings row is where it is drawn",ok);}
 {int x,y,w,h;box(PG_SET,S_BRIGHT,&x,&y,&w,&h);T[0].x=0;T[0].y=y+h/2;tdown(&T[0]);CK("slider floor",bright==10);T[0].x=W;tmove(&T[0]);CK("slider cap",bright==255);T[0].x=SLX+(W-80-SLX)/2;tmove(&T[0]);tup(&T[0]);CK("slider middle",bright>120&&bright<140);int b=bright;bright=1;loadui();CK("brightness saved on release",bright==b);}
 {int q=sleepi;item(S_SLEEP);CK("sleep cycles",sleepi==(q+1)%5);int b=bright,z=sleepi;bright=1;sleepi=0;loadui();CK("settings persist",bright==b&&sleepi==z);}
@@ -125,7 +129,7 @@ offt=now()-4500;offtick();CK("arming expires",!offt&&!pwr);OFF();CK("rearms",!pw
 OFF();setpower(0);setpower(1);CK("screen off disarms",!offt&&!pwr);OFF();offt=now()-4500;OFF();CK("late tap only rearms",!pwr&&offt);
 offt=0;{int x,y,w,h;box(PG_SET,S_OFF,&x,&y,&w,&h);T[0].x=x+w/2;T[0].y=y+h/2;tdown(&T[0]);ttick();T[0].y=300;tmove(&T[0]);tup(&T[0]);CK("sliding off Power off does nothing",!pwr&&!offt);}
 OFF();offt-=1000;OFF();CK("second tap powers off once",pwr==1&&ui==6);OFF();setpower(0);PT(0);bar();CK("nothing works while shutting down",pwr==1&&ui==6&&on&&page==PG_SET);NOINPUT("power off sends nothing");
-shot("bye.png");ui=0;pwr=0;leave();setpage(PG_HOME);OFF();offt-=1000;OFF();CK("Power off on home also takes two taps",pwr==1&&ui==6);ui=0;pwr=0;leave();
+shot("bye.png");CK("the logo on the power-off screen",purple(W/2-80,H/2-530,W/2+80,H/2-130)>2000);ui=0;pwr=0;leave();setpage(PG_HOME);OFF();offt-=1000;OFF();CK("Power off on home also takes two taps",pwr==1&&ui==6);ui=0;pwr=0;leave();
 setpage(PG_SET);OFF();item(S_PIN);CK("pin screen disarms",ui==3&&!offt);shot("setpin.png");
 #define OK_ PT(13)
 PT(0);PT(1);PT(2);OK_;CK("short pin refused",ui==3);
@@ -133,7 +137,7 @@ PT(0);PT(1);PT(2);PT(3);OK_;CK("asks again",ui==4);PT(0);PT(1);PT(2);PT(4);OK_;C
 PT(0);PT(1);PT(2);PT(3);OK_;PT(0);PT(1);PT(2);PT(3);OK_;CK("pin set",ui==0&&haspin());
 {struct stat q;stat(PIN_FILE,&q);char h[200];rdstr(PIN_FILE,h,200);CK("pin file 0600 and hashed",(q.st_mode&0777)==0600&&!strncmp(h,"$6$",3)&&!strstr(h,"1234"));}
 {uint8_t z=0;for(int i=0;i<9;i++)z|=pin[i]|pin1[i];CK("pin wiped from memory",!z);}
-lock();CK("locks",ui==1);shot("lock.png");{uint8_t*a=snap();vterm_input_write(vt,"\033[2J\033[HSECRET-OUTPUT\r\nmore",28);vterm_screen_flush_damage(vs);uint8_t*b=snap();CK("no terminal output on lock screen",!memcmp(a+(size_t)ST*TOPY,b+(size_t)ST*TOPY,(size_t)ST*(H-TOPY)));}
+lock();CK("locks",ui==1);shot("lock.png");CK("the logo in the lock screen bar",purple(0,0,120,TOPY-6)>30);{uint8_t*a=snap();vterm_input_write(vt,"\033[2J\033[HSECRET-OUTPUT\r\nmore",28);vterm_screen_flush_damage(vs);uint8_t*b=snap();CK("no terminal output on lock screen",!memcmp(a+(size_t)ST*TOPY,b+(size_t)ST*TOPY,(size_t)ST*(H-TOPY)));}
 for(int y=0;y<H;y+=30)for(int x=0;x<W;x+=30){int c=(x-60)/330,r=(y-800)/240;if(x>=60&&y>=800&&c<3&&r<5)continue;T[0].x=x;T[0].y=y;tdown(&T[0]);T[0].y+=50;tmove(&T[0]);tup(&T[0]);}CK("no tap outside the pad unlocks",ui==1);NOINPUT("locked: no input reaches the terminal");
 PT(9);CK("no cancel when locked",ui==1);relayout(0);CK("locked after resize",ui==1);drawkb();
 OK_;CK("empty refused",ui==1);PT(0);PT(0);PT(0);PT(0);OK_;CK("wrong refused",ui==1&&fails==1);PT(0);PT(1);PT(2);PT(3);OK_;CK("right unlocks",ui==0&&fails==0);

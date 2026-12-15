@@ -2,4 +2,9 @@
 # Start the on-screen terminal; the session lives in tmux "main" so it can be shared over SSH.
 export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8
 printf 'set -g mouse on\nset -g status off\nset -g escape-time 10\nset -g default-terminal tmux-256color\nset -ga terminal-features ",xterm-256color:RGB"\n' > /run/tmux.conf
+# the boot animation, once per boot and before altos-term takes the screen; it ends by itself (about 9 s, 25 s at most).
+# Off switch: /etc/altos/no-splash
+if [ ! -e /run/altos-splash ] && [ ! -e /etc/altos/no-splash ] && [ -x /usr/bin/altos-splash ]; then
+  : > /run/altos-splash; timeout 30 /usr/bin/altos-splash >/var/log/altos-splash.log 2>&1 </dev/null
+fi
 while :; do altos-term tmux -u -f /run/tmux.conf new-session -A -s main /usr/bin/altos-session; sleep 2; done

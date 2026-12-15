@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AltOS boot animation</title>
+<meta name="claude:search" content="A boot animation preview for AltOS, an Alpine Linux based phone OS. A retro green terminal scrolls boot logs, glitches out, and snaps into a bold purple logo reveal of a hand-stitched exclamation mark, a loading bar and developer credit. Shown inside a phone frame with a replay button, like a boot splash or startup screen.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=VT323&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#07080c;--ink:#e9ecf5;--term:#39ff7a;--a:#c07bff;--b:#7a2cff;--c:#e6c4ff}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 50% 30%,#141826,#07080c 70%);color:var(--ink);font:16px/1.55 "Space Grotesk",system-ui,sans-serif;display:grid;place-items:center;gap:18px;padding:24px 16px;overflow-x:clip}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.phone{width:min(360px,88vw);aspect-ratio:9/19.5;border-radius:44px;padding:12px;background:#1b1d24;box-shadow:0 0 0 2px #2c2f39,0 30px 80px #000c}
+.scr{position:relative;width:100%;height:100%;border-radius:34px;overflow:hidden;background:#000}
+.layer{position:absolute;inset:0}
+#term{padding:46px 16px 16px;font:15px/1.25 VT323,monospace;color:var(--term);text-shadow:0 0 6px #39ff7a99;white-space:pre-wrap;overflow:hidden}
+#term .ok{color:#fff}#term .dim{opacity:.55}
+#term::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(#0000 0 2px,#0006 2px 3px);pointer-events:none}
+.cur{display:inline-block;width:8px;height:14px;background:var(--term);vertical-align:-2px;animation:bl .7s steps(1) infinite}
+@keyframes bl{50%{opacity:0}}
+.glitch{animation:gl .5s steps(6) both}
+@keyframes gl{0%{transform:none;filter:none}20%{transform:translate(-6px,2px) skewX(8deg);filter:hue-rotate(90deg)}40%{transform:translate(5px,-3px);filter:hue-rotate(200deg) contrast(2)}60%{transform:translate(-3px,0) scaleY(.6)}80%{transform:scaleY(.04) scaleX(1.1);filter:brightness(3)}100%{transform:scaleY(.004) scaleX(.2);filter:brightness(5);opacity:0}}
+#flash{background:#fff;opacity:0;pointer-events:none}
+#flash.go{animation:fl .45s ease-out}
+@keyframes fl{0%{opacity:.95}100%{opacity:0}}
+#modern{opacity:0;display:grid;place-items:center;align-content:center;gap:14px;background:radial-gradient(circle at 50% 42%,#2a0f4d 0,#08060f 64%)}
+#modern.on{opacity:1}
+.rays{position:absolute;inset:-40%;background:conic-gradient(from 0deg,#c07bff26,#0000 10%,#7a2cff26 20%,#0000 30%,#e6c4ff1f 40%,#0000 50%,#c07bff26 60%,#0000 70%,#7a2cff26 80%,#0000 90%);opacity:0;transition:opacity 1s}
+.on .rays{opacity:1;animation:sp 14s linear infinite}
+@keyframes sp{to{transform:rotate(1turn)}}
+.ring{position:absolute;left:50%;top:42%;width:120px;height:120px;margin:-60px;border-radius:50%;border:3px solid var(--a);opacity:0}
+.on .ring{animation:rg 1s .25s cubic-bezier(.2,.7,.3,1) both}
+.on .ring.r2{border-color:var(--b);animation-delay:.4s}
+@keyframes rg{0%{transform:scale(.3);opacity:1}100%{transform:scale(4.5);opacity:0;border-width:0}}
+.logo{position:relative;height:168px;width:auto;transform:scale(3) rotate(-25deg);opacity:0;filter:drop-shadow(0 0 24px #b46bffaa)}
+.on .logo{animation:sl .55s cubic-bezier(.3,1.6,.5,1) both}
+@keyframes sl{0%{transform:scale(3) rotate(-25deg);opacity:0}100%{transform:none;opacity:1}}
+.word{position:relative;display:flex;font:700 46px/1 "Space Grotesk",sans-serif;letter-spacing:-1px;margin-top:6px}
+.word span{display:inline-block;opacity:0;transform:translateY(30px)}
+.on .word span{animation:up .5s cubic-bezier(.2,1.4,.4,1) both}
+.word .os{background:linear-gradient(90deg,var(--a),var(--b));-webkit-background-clip:text;background-clip:text;color:transparent}
+@keyframes up{to{opacity:1;transform:none}}
+.bar{position:relative;width:150px;height:4px;border-radius:4px;background:#ffffff1a;overflow:hidden;opacity:0;margin-top:10px}
+.on .bar{opacity:1;transition:opacity .3s 1.2s}
+.bar i{position:absolute;inset:0;width:0;background:linear-gradient(90deg,var(--a),var(--c),var(--b))}
+.on .bar i{animation:ld 2.2s 1.3s ease-in-out both}
+@keyframes ld{to{width:100%}}
+.credit{position:absolute;bottom:42px;left:0;right:0;text-align:center;font-size:13px;color:#c9cde0;opacity:0;transform:translateY(8px)}
+.credit b{display:block;color:#fff;font-size:15px;font-weight:500}
+.on .credit{animation:up .7s 1.6s ease-out both}
+#spark{position:absolute;inset:0;pointer-events:none}
+</style>
+<div class="phone"><div class="scr">
+  <div id="term" class="layer"></div>
+  <div id="modern" class="layer">
+    <div class="rays"></div>
+    <div class="ring"></div><div class="ring r2"></div>
+    <canvas id="spark"></canvas>
+    <img class="logo" src="logo.png" alt="AltOS logo: hand-drawn exclamation mark">
+    <div class="word" aria-label="AltOS"><span>A</span><span>l</span><span>t</span><span class="os">O</span><span class="os">S</span></div>
+    <div class="bar"><i></i></div>
+    <div class="credit">Developed by<b>Thomas Booth-MacLean</b></div>
+  </div>
+  <div id="flash" class="layer"></div>
+</div></div>
+<style>
+.ctl{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
+button{font:500 15px "Space Grotesk",sans-serif;color:#07080c;background:var(--a);border:0;border-radius:999px;padding:0 22px;min-height:44px;cursor:pointer}
+button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+.note{font-size:13px;color:#8d93a8;text-align:center;max-width:360px;margin:0}
+</style>
+<div class="ctl"><button id="replay" type="button">Replay boot</button></div>
+<p class="note">Logo: Tommy's own hand-drawn exclamation mark, in purple.</p>
+<script>
+{
+const T=document.getElementById('term'),M=document.getElementById('modern'),F=document.getElementById('flash'),cv=document.getElementById('spark');
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const lines=[
+['[    0.000000] Booting Linux on physical CPU 0x0','dim'],
+['[    0.000000] Linux version 6.12.4-altos (aarch64)','dim'],
+['[    0.412883] Machine model: AltOS Handset','dim'],
+['[    1.020114] EXT4-fs (mmcblk0p2): mounted filesystem','dim'],
+['',''],
+['   OpenRC 0.55 is starting up AltOS (Alpine 3.21)',''],
+[' * Mounting /proc ...','ok'],
+[' * Mounting /sys ...','ok'],
+[' * Starting udev ...','ok'],
+[' * Loading modem firmware ...','ok'],
+[' * Bringing up wlan0 ...','ok'],
+[' * Starting display server ...','ok'],
+[' * Launching AltOS shell ...','ok'],
+['',''],
+['> exec altos-ui --splash',''],
+];
+let timers=[];
+const at=(ms,f)=>timers.push(setTimeout(f,ms));
+function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
+function render(n,partial){
+  let h='';
+  for(let i=0;i<n;i++){const [t,k]=lines[i];h+=k==='ok'?esc(t.padEnd(32,' '))+'<span class="ok">[ ok ]</span>\n':k==='dim'?'<span class="dim">'+esc(t)+'</span>\n':esc(t)+'\n'}
+  if(partial)h+=esc(partial);
+  T.innerHTML=h+'<span class="cur"></span>';
+}
+let parts=[],raf;
+function sparks(){
+  const r=cv.getBoundingClientRect(),d=devicePixelRatio||1;cv.width=r.width*d;cv.height=r.height*d;
+  const x=cv.getContext('2d');x.scale(d,d);
+  const cx=r.width/2,cy=r.height*.42,cols=['#c07bff','#7a2cff','#e6c4ff','#ffffff'];
+  parts=Array.from({length:90},()=>{const a=Math.random()*6.283,s=2+Math.random()*6;return{x:cx,y:cy,vx:Math.cos(a)*s,vy:Math.sin(a)*s,l:1,c:cols[Math.random()*4|0],z:1+Math.random()*2.5}});
+  const step=()=>{x.clearRect(0,0,r.width,r.height);let alive=0;
+    for(const p of parts){if(p.l<=0)continue;alive++;p.x+=p.vx;p.y+=p.vy;p.vx*=.95;p.vy=p.vy*.95+.05;p.l-=.014;x.globalAlpha=Math.max(p.l,0);x.fillStyle=p.c;x.fillRect(p.x,p.y,p.z,p.z)}
+    if(alive)raf=requestAnimationFrame(step)};
+  step();
+}
+function reset(){
+  timers.forEach(clearTimeout);timers=[];cancelAnimationFrame(raf);
+  M.classList.remove('on');T.classList.remove('glitch');T.style.opacity=1;F.classList.remove('go');
+  const c=cv.getContext('2d');c&&c.clearRect(0,0,cv.width,cv.height);
+}
+function play(){
+  reset();
+  if(reduce){T.style.opacity=0;M.classList.add('on');return}
+  render(0);
+  let t=500;
+  lines.forEach((l,i)=>{
+    if(i===lines.length-1){
+      const s=l[0];for(let j=1;j<=s.length;j++){at(t,()=>render(i,s.slice(0,j)));t+=45}
+      at(t,()=>render(i+1));t+=450;
+    }else{at(t,()=>render(i+1));t+=i<4?120:l[1]==='ok'?170+Math.random()*120:220}
+  });
+  at(t,()=>T.classList.add('glitch'));
+  at(t+480,()=>{T.style.opacity=0;F.classList.remove('go');void F.offsetWidth;F.classList.add('go');M.classList.add('on');setTimeout(sparks,250)});
+  document.querySelectorAll('.word span').forEach((s,i)=>s.style.animationDelay=(.55+i*.08)+'s');
+}
+document.getElementById('replay').addEventListener('click',play);
+play();
+}
+</script>
+</body>
+</html>

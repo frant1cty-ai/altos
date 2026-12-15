@@ -78,6 +78,16 @@ Written and tested here, NOT installed on the phone yet (2026-12-15), branch `qo
   Tests: altos-term 473 checks, `os/tests/altos-texts-drive.sh` 72, `os/calls/test_phoned.py` 36, `os/sms/test_mms.py` all pass.
   Not tried on the phone yet: the chime and buzz (`altos-ring ... once`), the wake on a text, and the photo wallpaper's speed.
 
+Installed 2026-12-14 and confirmed by the user on the real screen, branch `boot-splash`:
+- Boot animation `os/altos-splash.c` (from the user's design `os/logo/boot-animation-preview.html`; DejaVu fonts by the
+  user's choice instead of the design's VT323 / Space Grotesk), run once per boot by `os/altos-ui` before altos-term.
+  The logo `os/logo/altos-logo.png` -> `os/altos-logo.h` (`python3 tools/mklogo.py`), also drawn by altos-term in the status
+  bar (home, lock screen), on Settings (plus "AltOS · Developed by Thomas Booth-MacLean") and the power-off screen.
+  Build `tools/mkbins.sh`, install `tools/install-splash.sh` (altos-splash, altos-term, altos-ui), reboot.
+  PC preview: build natively, `ALTOS_SPLASH_FONTS=build/cc.A6Txtb/usr/share/fonts/dejavu altos-splash --frames DIR MS...`.
+  Tests: altos-term 505 checks (6 for the logo, shown to fail on a broken copy). The double-buffered pan (yoffset 2160)
+  and the hand-over to altos-term work on the phone. Backups: altos-term.good (12-hour build), .good-clock; altos-ui.good.
+
 Open, offered but not started: speakerphone (needs Android's ACDB echo-cancel calibration), in-call keypad and call
 volume, VoLTE (needs `imsdatadaemon` / an IMS data connection; Telus may not allow the model), emergency calling (plan given,
 not approved), Spotify (written, not yet installed: see below),

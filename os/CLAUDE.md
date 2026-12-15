@@ -23,7 +23,8 @@ with an Alpine 3.24 (musl, busybox init) userland. There is no Android running.
 2. `/sbin/init` (busybox, `/etc/inittab`) runs `/usr/sbin/altos-rc`: USB network + SSH (`altos-usb`), zram, then Wi-Fi.
 3. Shutdown: init runs `altos-down`, which stops every program, then makes / read-only. init runs its shutdown action
    BEFORE killing processes, so `altos-down` must do it. The CPU governor is set to `schedutil` in `altos-rc`.
-4. `altos-ui` runs `altos-term` (screen, home screen, settings, keyboards), which runs tmux session `main` with `altos-session`
+4. `altos-ui` first plays the boot animation (`altos-splash`, once per boot: marker `/run/altos-splash`, off switch
+   `/etc/altos/no-splash`, log `/var/log/altos-splash.log`, at most 25 s), then runs `altos-term` (screen, home screen, settings, keyboards), which runs tmux session `main` with `altos-session`
    (Claude) in window 0. Home tiles open tmux windows: Texts (`texts`; the dialer's Contacts button opens it on its Contacts screen), YouTube (`youtube`), Spotify (`spotify`), Terminal (`shell`), Wi-Fi (`wifi`).
 
 | File on the phone | Source | Purpose |
@@ -36,6 +37,8 @@ with an Alpine 3.24 (musl, busybox init) userland. There is no Android running.
 | `/run/altos-unread` | `os/sms/altos-texts.c` (`--unread`) | Text alerts: `U UNREAD NEWEST KEY NEW`, root 0600, never any message text. `altos-sms` and `altos-mms` run `altos-texts --unread new` after saving a message; Texts rewrites it while open; altos-term (inotify on /run) turns NEW 1 with a newer message into a bar line (unlocked only), a Texts tile badge, the count and sender name on the lock screen, and by the sound mode a chime, a buzz or nothing |
 | `/usr/bin/altos-wallpaper`, `/var/lib/altos/wallpaper` | `os/altos-wallpaper` | `altos-wallpaper PICTURE` decodes a picture in the photo jail into the "Photo" wallpaper (AP01, root 0600); altos-term scales it to fill the screen and darkens it. `altos-wallpaper off` moves it aside |
 | `/usr/sbin/altos-audio-up`, `/opt/altos-audio/step` | `os/altos-audio-up`, `os/altos-audio-step` | Speaker at startup: 28 vendor audio modules, audio processor (ADSP), routing |
+| `/usr/bin/altos-splash` | `os/altos-splash.c`, `os/altos-logo.h` | Boot animation (about 9 s): green retro terminal with this boot's first kernel lines, a CRT glitch, a white flash, then the logo on purple with rays, rings, sparks, the "AltOS" wordmark, a loading bar and "Developed by Thomas Booth-MacLean". Draws on fb0 (double-buffered with the pan, ends on the first buffer), sets the backlight to ui.conf's brightness, reads no input. Fonts: DejaVu in `/usr/share/fonts/dejavu`. The design is `os/logo/boot-animation-preview.html`. `altos-splash --bench` times every frame in memory without touching the screen (about 13-19 ms a frame on the phone, 4 threads) |
+| `os/altos-logo.h` | `os/logo/altos-logo.png`, `tools/mklogo.py` | The AltOS logo (the user's hand-drawn exclamation mark, purple), generated; altos-term draws it in the status bar on home and the lock screen, by the Settings title (with the credit line under Power off) and on the power-off screen |
 | `/usr/bin/altos-session`, `altos-ui` | `os/` | Gets online, runs `claude`, restarts it |
 | `/usr/sbin/altos-rc`, `altos-usb` | `os/` | System start, USB network and SSH (USB only, key only) |
 | `/usr/sbin/wifi-up`, `wifi-auto`, `wifi-connect` | `os/` (`wifi-connect.disk`) | Modem/Wi-Fi bring-up, rejoin, join a network |
