@@ -2,6 +2,8 @@
    Clients (altos-term, the `phone` command) use /run/altos-phone.sock, root only. Everything they send is checked here:
    numbers must be 10-15 digits and never an emergency or service number; answer/end only act on calls that exist.
    Call audio (earpiece + microphone 1) is switched on only while a call is connected, by altos-callaudio.
+   It also asks the modem's network service (QMI NAS, QRTR service 3) for the signal every SIG_EVERY seconds, and reports it
+   to clients as "S BARS RAT" (bars 0-4 and LTE/3G/2G/..., "S 0 -" no service, "S -1 -" unknown) for altos-term's bar.
    Usage: altos-phoned            run the service
           altos-phoned cli list | dial NUMBER | answer | end | mute on|off   (for testing over USB) */
 #define _GNU_SOURCE
@@ -37,6 +39,9 @@
 #endif
 #ifndef UI_FILE
 #define UI_FILE "/var/lib/altos/ui.conf"
+#endif
+#ifndef SIG_EVERY
+#define SIG_EVERY 15
 #endif
 #define MAXCALL 8
 #define MAXCLI 4
@@ -86,21 +91,64 @@ static int qwait(int t, int ms) {
   }
   return -1;
 }
-static int lookup(void) { /* the voice service's port changes when the modem restarts (for example when a SIM goes in) */
+static int lookup_svc(int svc) { /* service ports change when the modem restarts (for example when a SIM goes in) */
 #ifdef TEST_PORT
-  return TEST_PORT;
+  return TEST_PORT + (svc != 9);
 #else
   FILE *f = popen("qrtr-lookup 2>/dev/null", "r"); int p = -1; char l[256];
-  while (f && fgets(l, sizeof l, f)) { int s, v, i, n, po; if (sscanf(l, "%d %d %d %d %d", &s, &v, &i, &n, &po) == 5 && s == 9 && n == 0) { p = po; break; } }
+  while (f && fgets(l, sizeof l, f)) { int s, v, i, n, po; if (sscanf(l, "%d %d %d %d %d", &s, &v, &i, &n, &po) == 5 && s == svc && n == 0) { p = po; break; } }
   if (f) pclose(f); return p;
 #endif
+}
+static int lookup(void) { return lookup_svc(9); }
+static long mono(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec; }
+
+/* ---- signal (QMI NAS GET_SIG_INFO, 0x4F), on its own socket so the voice code never sees it. Never blocks: the request
+   goes out with MSG_DONTWAIT and the answer is read in the main loop. sbars: -1 unknown, else 0-4; srat "-" = no service. */
+static int ns = -1, sbars = -1, smiss, spend; static struct sq nto; static uint16_t stxn; static long snext, ssent; static char srat[8] = "-";
+static int dirty_sig(int b, const char *r) { if (b == sbars && !strcmp(r, srat)) return 0; sbars = b; snprintf(srat, sizeof srat, "%s", r); return 1; }
+static int rbars(int v, int t4, int t3, int t2, int t1) { return v >= t4 ? 4 : v >= t3 ? 3 : v >= t2 ? 2 : v >= t1 ? 1 : 0; }
+static void sig_ask(void) {
+#ifdef TEST_FD
+#ifndef TEST_NAS_FD
+  return;
+#endif
+#endif
+  if (ns < 0) return;
+#ifndef TEST_NAS_FD
+  if (!nto.port) { int p = lookup_svc(3); if (p < 0) return; nto.fam = 42; nto.node = 0; nto.port = p; }
+#endif
+  uint8_t m[7]; stxn++; if (!stxn) stxn = 1; m[0] = 0; m[1] = stxn; m[2] = stxn >> 8; m[3] = 0x4f; m[4] = 0; m[5] = 0; m[6] = 0;
+#ifdef TEST_NAS_FD
+  int r = send(ns, m, 7, MSG_DONTWAIT);
+#else
+  int r = sendto(ns, m, 7, MSG_DONTWAIT, (void *)&nto, sizeof nto);
+#endif
+  spend = r == 7; ssent = mono();
+}
+/* 1 if what the bar shows changed */
+static int sig_answer(const uint8_t *m, int n) {
+  if (n < 7 || m[0] != 2 || (m[1] | m[2] << 8) != stxn || (m[3] | m[4] << 8) != 0x4f || !spend) return 0;
+  spend = 0; smiss = 0; int l; const uint8_t *r = tlv(m, n, 2, &l); if (!r || l < 4) return 0;
+  if (r[0] | r[1] << 8) return dirty_sig(0, "-"); /* no signal information: no service */
+  const uint8_t *d;
+  if ((d = tlv(m, n, 0x17, &l)) && l >= 2) { int v = (int16_t)(d[0] | d[1] << 8); if (v >= -140 && v <= -44) return dirty_sig(rbars(v, -85, -95, -105, -115), "5G"); }
+  if ((d = tlv(m, n, 0x14, &l)) && l >= 4) { int v = (int16_t)(d[2] | d[3] << 8); if (v >= -140 && v <= -44) return dirty_sig(rbars(v, -85, -95, -105, -115), "LTE"); }
+  static const struct { int t; const char *n; } k[] = {{0x13, "3G"}, {0x15, "3G"}, {0x11, "EV"}, {0x10, "1x"}, {0x12, "2G"}};
+  for (int i = 0; i < 5; i++) if ((d = tlv(m, n, k[i].t, &l)) && l >= 1) { int v = (int8_t)d[0]; if (v >= -125 && v <= -20) return dirty_sig(rbars(v, -89, -97, -103, -107), k[i].n); }
+  return dirty_sig(0, "-");
+}
+static int sig_tick(void) { /* 1 if what the bar shows changed */
+  long t = mono(); int ch = 0;
+  if (spend && t - ssent >= 4) { spend = 0; if (++smiss >= 3) { smiss = 0; nto.port = 0; ch = dirty_sig(-1, "-"); } } /* the modem may have restarted: look the port up again */
+  if (!spend && t >= snext) { snext = t + SIG_EVERY; sig_ask(); }
+  return ch;
 }
 
 /* ---- calls ---- */
 struct call { int id, state, dir, mode; char num[24]; long since, start; int answered; };
 static struct call C[MAXCALL]; static int nc, missed, muted, dirty = 1, silenced; static pid_t audio, ringer;
 enum { ST_ORIG = 1, ST_INCOMING = 2, ST_CONV = 3, ST_CCIP = 4, ST_ALERT = 5, ST_HOLD = 6, ST_WAIT = 7, ST_DISC = 8, ST_END = 9, ST_SETUP = 10 };
-static long mono(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec; }
 static void savemissed(void) { char b[16]; int d = open(MISSED_FILE ".new", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600); if (d < 0) return; int l = snprintf(b, 16, "%d\n", missed); if (write(d, b, l) == l && !fsync(d)) rename(MISSED_FILE ".new", MISSED_FILE); close(d); }
 static void logcall(struct call *c) {
   int d = open(LOG_FILE, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600); if (d < 0) return;
@@ -162,7 +210,7 @@ static int connect_modem(void) {
 /* ---- clients ---- */
 static int cl[MAXCLI], ls = -1;
 static void snapshot(char *b, int z) {
-  int o = snprintf(b, z, "P %d %d\n", missed, muted);
+  int o = snprintf(b, z, "P %d %d\nS %d %s\n", missed, muted, sbars, srat);
   for (int i = 0; i < nc && o < z - 64; i++) o += snprintf(b + o, z - o, "C %d %d %d %d %ld %s\n", C[i].id, C[i].state, C[i].dir, C[i].mode, C[i].start ? mono() - C[i].start : -1, C[i].num[0] ? C[i].num : "-");
 }
 static void reply(int c, const char *s) { send(c, s, strlen(s), MSG_DONTWAIT | MSG_NOSIGNAL); }
@@ -212,8 +260,12 @@ int main(int c, char **v) {
   if (ls < 0 || bind(ls, (void *)&a, sizeof a) || chmod(SOCK_PATH, 0600) || listen(ls, 4)) { perror("socket"); return 1; }
 #ifdef TEST_FD
   qs = TEST_FD;
+#ifdef TEST_NAS_FD
+  ns = TEST_NAS_FD;
+#endif
 #else
   qs = socket(42, SOCK_DGRAM | SOCK_CLOEXEC, 0); if (qs < 0) { perror("qrtr"); return 1; }
+  ns = socket(42, SOCK_DGRAM | SOCK_CLOEXEC, 0); /* the signal; calls work without it */
 #endif
   long next = 0; int up = 0, fails = 0;
   while (!quit) {
@@ -221,8 +273,15 @@ int main(int c, char **v) {
     if (!up && t >= next) { up = !connect_modem(); if (!up) next = t + 10; else fails = 0; if (up) fprintf(stderr, "connected to the voice service on port %u\n", to.port); }
     if (up && t >= next) { if (poll_calls()) { if (++fails >= 3) { up = 0; fails = 0; nc = 0; audio_off(); dirty = 1; } } else fails = 0; next = t + (nc ? 1 : 60); }
     if (dirty) { char b[1024]; snapshot(b, sizeof b); for (int i = 0; i < MAXCLI; i++) if (cl[i] >= 0) reply(cl[i], b); dirty = 0; }
-    struct pollfd p[2 + MAXCLI] = {{qs, POLLIN, 0}, {ls, POLLIN, 0}}; for (int i = 0; i < MAXCLI; i++) p[2 + i] = (struct pollfd){cl[i], POLLIN, 0};
-    if (poll(p, 2 + MAXCLI, nc ? 500 : 2000) < 0) continue;
+    if (sig_tick()) dirty = 1;
+    struct pollfd p[3 + MAXCLI] = {{qs, POLLIN, 0}, {ls, POLLIN, 0}}; for (int i = 0; i < MAXCLI; i++) p[2 + i] = (struct pollfd){cl[i], POLLIN, 0};
+    p[2 + MAXCLI] = (struct pollfd){ns, POLLIN, 0};
+    if (poll(p, 3 + MAXCLI, nc ? 500 : 2000) < 0) continue;
+    if (ns >= 0 && (p[2 + MAXCLI].revents & POLLIN)) { uint8_t b[2048]; struct sq f = nto; socklen_t fl = sizeof f; int n = recvfrom(ns, b, sizeof b, MSG_DONTWAIT, (void *)&f, &fl);
+#ifdef TEST_NAS_FD
+      f = nto;
+#endif
+      if (n > 0 && f.node == nto.node && f.port == nto.port && sig_answer(b, n)) dirty = 1; }
     if (p[0].revents & POLLIN) { struct sq f = to; socklen_t fl = sizeof f; rn = recvfrom(qs, rx, sizeof rx, 0, (void *)&f, &fl);
 #ifdef TEST_FD
       f = to;

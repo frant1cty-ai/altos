@@ -88,6 +88,10 @@ Installed 2026-12-14 and confirmed by the user on the real screen, branch `boot-
   Tests: altos-term 505 checks (6 for the logo, shown to fail on a broken copy). The double-buffered pan (yoffset 2160)
   and the hand-over to altos-term work on the phone. Backups: altos-term.good (12-hour build), .good-clock; altos-ui.good.
 
+Written and tested here, NOT installed yet (2026-12-15), branch `signal-meters`: cell and Wi-Fi signal meters in the status bar
+(altos-term + altos-phoned; see os/CLAUDE.md). Install with the next altos-term install (altos-term and altos-phoned, reboot).
+Tests: altos-term 533 checks, test_phoned 50.
+
 Open, offered but not started: speakerphone (needs Android's ACDB echo-cancel calibration), in-call keypad and call
 volume, VoLTE (needs `imsdatadaemon` / an IMS data connection; Telus may not allow the model), emergency calling (plan given,
 not approved), Spotify (written, not yet installed: see below),

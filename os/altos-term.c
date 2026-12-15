@@ -59,6 +59,12 @@
 #define MUSIC_SOCK "/opt/altos-spotify/run/altos-music/ncspot/ncspot.sock"
 #define MUSIC_UID 5002
 #endif
+#ifndef WIRELESS_FILE
+#define WIRELESS_FILE "/proc/net/wireless"
+#endif
+#ifndef WLAN_STATE
+#define WLAN_STATE "/sys/class/net/wlan0/operstate"
+#endif
 #ifndef PHONE_SOCK
 #define PHONE_SOCK "/run/altos-phone.sock"
 #endif
@@ -460,32 +466,59 @@ static void loadui(void) { char b[64]; int x, y, k, e, q, wl, sd; int n = rdstr(
   if (n >= 6 && wl >= 0 && wl <= WALLS) wall = wl;
   if (n >= 7 && sd >= 0 && sd <= 2) sound = sd; }
 static void text(const char *t, int x, int y, int r, int g, int b) { for (; *t; t++, x += CW) glyph((uint8_t)*t, x, y, CW, base, r, g, b, 38, 37, 35); }
-static int ncpu = -1, cpuz[24]; static char stold[96];
+static int ncpu = -1, cpuz[24]; static char stold[128];
 static void hm12(char *o, const struct tm *tm) { int h = tm->tm_hour % 12; snprintf(o, 16, "%d:%02d %s", h ? h : 12, tm->tm_min % 60, tm->tm_hour < 12 ? "AM" : "PM"); } /* 9:01 PM */
 static void homeclock(void), drawitem(int i, int down), drawpin(void);
 static int tunread; static long bannert; /* text alerts, see below */
+/* Signal meters at the right of the bar. Cell: altos-phoned's "S BARS RAT" (csig -1 unknown: the service is not running or
+   the modem does not answer; crat "-": no service). Wi-Fi: wlan0's level from /proc/net/wireless. */
+static int csig = -1; static char crat[8] = "-";
+static int wbars(int dbm) { return dbm >= -55 ? 4 : dbm >= -66 ? 3 : dbm >= -77 ? 2 : dbm >= -88 ? 1 : 0; }
+static int wifisig(void) { /* -1 off or not joined, 0-4 bars, 5 joined but no level known (for example as a hotspot) */
+  char w[16], b[1024]; rdstr(WLAN_STATE, w, sizeof w); if (strcmp(w, "up")) return -1;
+  int d = open(WIRELESS_FILE, O_RDONLY | O_CLOEXEC), n; if (d < 0) return 5; n = read(d, b, sizeof b - 1); close(d); if (n <= 0) return 5; b[n] = 0;
+  char *l = strstr(b, "wlan0:"); float q, lv; if (!l || sscanf(l + 6, " %*x %f %f", &q, &lv) != 2) return 5;
+  if (lv > 0 && lv < 256) lv -= 256; /* some drivers give the level as an unsigned byte */
+  return lv >= -120 && lv < -1 ? wbars((int)lv) : 5; }
+#define MLIT 232, 228, 220
+#define MDIM 88, 86, 82
+static void cellmeter(int x, int y, int h, int bars) { /* four rising bars, lit up to bars; 44 px wide */
+  for (int i = 0; i < 4; i++) { int bh = h * (i + 1) / 4; if (i < bars) rect(x + i * 12, y + h - bh, 8, bh, MLIT); else rect(x + i * 12, y + h - bh, 8, bh, MDIM); } }
+static void wifimeter(int x, int y, int h, int bars) { /* a dot and three arcs in a 90-degree fan, lit up to bars (5: all, in the
+  accent colour: joined, level unknown); 2h wide */
+  for (int j = 0; j < h; j++) for (int i = 0; i < 2 * h; i++) {
+    float dx = i - h + 0.5f, dy = h - j - 0.5f, r2 = dx * dx + dy * dy; if (dy <= 0 || (dx < 0 ? -dx : dx) > dy || r2 >= (float)h * h) continue;
+    int k = 0; while (k < 3 && r2 * 16 >= (float)(k + 1) * (k + 1) * h * h) k++; /* ring k: radius k/4 to (k+1)/4 of h */
+    if (k && r2 * 16 > (k + 0.6f) * (k + 0.6f) * h * h) continue; /* the gaps between the arcs */
+    if (bars == 5) rect(x + i, y + j, 1, 1, ACR2, ACG2, ACB2); else if (k < bars) rect(x + i, y + j, 1, 1, MLIT); else rect(x + i, y + j, 1, 1, MDIM); } }
+#define MH 32 /* meter height */
+#define MW (44 + 18 + 2 * MH) /* both meters and the gap between them */
 static int lastmin = -1;
 static void status(int force) {
   if (ui == 6) return;
-  char p[80], t[96], bs[24], w[16];
+  char p[80], t[96], bs[24];
   if (ncpu < 0) { ncpu = 0; for (int i = 0; i < 64 && ncpu < 24; i++) { snprintf(p, 80, "/sys/class/thermal/thermal_zone%d/type", i); if (rdstr(p, t, 40) > 0 && !strncmp(t, "cpu", 3) && strstr(t, "-usr")) cpuz[ncpu++] = i; } }
   int hot = -1; for (int i = 0; i < ncpu; i++) { snprintf(p, 80, "/sys/class/thermal/thermal_zone%d/temp", cpuz[i]); int q = rdint(p, -1) / 1000; if (q > hot) hot = q; }
   vheat(hot);
   if (vfull) { rect(0, 0, W, TOPY - 6, 0, 0, 0); dirty = 1; return; } /* full-screen picture: the bar stays black */
   int cap = rdint("/sys/class/power_supply/battery/capacity", -1), bt = rdint("/sys/class/power_supply/battery/temp", -10000) / 10;
-  rdstr("/sys/class/power_supply/battery/status", bs, 24); rdstr("/sys/class/net/wlan0/operstate", w, 16);
-  int chg = !strcmp(bs, "Charging") || !strcmp(bs, "Full"), wifi = !strcmp(w, "up");
+  rdstr("/sys/class/power_supply/battery/status", bs, 24);
+  int chg = !strcmp(bs, "Charging") || !strcmp(bs, "Full"), ws = wifisig();
   char c1[16] = "--", c2[16] = "--", c3[16] = "--"; if (cap >= 0) snprintf(c1, 16, "%d%%%s", cap, chg ? "+" : ""); if (bt > -100) snprintf(c2, 16, "%dC", bt); if (hot >= 0) snprintf(c3, 16, "%dC", hot);
-  snprintf(t, 96, "%s%s%s  batt %s  cpu %s  wifi %s", cs == 2 ? (pmuted ? "muted  " : "MIC ON  ") : "", sound == 2 ? "silent  " : sound == 1 ? "vibrate  " : "", c1, c2, c3, wifi ? "on" : "off");
+  snprintf(t, 96, "%s%s%s  batt %s  cpu %s  %s", cs == 2 ? (pmuted ? "muted  " : "MIC ON  ") : "", sound == 2 ? "silent  " : sound == 1 ? "vibrate  " : "", c1, c2, c3,
+    csig < 0 ? "" : strcmp(crat, "-") ? crat : "no svc");
+  { size_t e = strlen(t); while (e && t[e - 1] == ' ') t[--e] = 0; }
+  char key[128]; snprintf(key, sizeof key, "%s|%d|%d", t, csig < 0 ? -1 : strcmp(crat, "-") ? csig : -2, ws); /* what is drawn */
   { time_t tt = time(0); struct tm tm; localtime_r(&tt, &tm);
     if (!ui && page == PG_HOME) { if (force || tm.tm_min != lastmin) homeclock(); }
     else if (ui == 1 && !cs && on && tm.tm_min != lastmin) { drawpin(); return; } } /* the lock screen's clock */
   if (volshow && !force) return; /* the volume bar has the line for a moment */
   if (bannert && !ui && !cs) { banner(); return; } /* so does a new text */
-  if (!force && !strcmp(t, stold)) return;
-  int wch = strcmp(t, stold) && !force; strcpy(stold, t); rect(0, 0, W, TOPY - 6, 38, 37, 35);
+  if (!force && !strcmp(key, stold)) return;
+  int wch = strcmp(key, stold) && !force; strcpy(stold, key); rect(0, 0, W, TOPY - 6, 38, 37, 35);
   int bad = (cap >= 0 && cap <= 15 && !chg) || hot >= 70 || bt >= 45;
-  text(t, W - 14 - (int)strlen(t) * CW, 11, bad ? 240 : 200, bad ? 100 : 196, bad ? 100 : 186); if (!ui && !cs && page != PG_HOME) text("< Home", 14, 11, ACR2, ACG2, ACB2);
+  { int my = (TOPY - 6 - MH) / 2, mx = W - 14 - MW; cellmeter(mx, my, MH, csig > 0 && strcmp(crat, "-") ? csig : 0); wifimeter(mx + 44 + 18, my, MH, ws < 0 ? 0 : ws); }
+  text(t, W - 14 - MW - 18 - (int)strlen(t) * CW, 11, bad ? 240 : 200, bad ? 100 : 196, bad ? 100 : 186); if (!ui && !cs && page != PG_HOME) text("< Home", 14, 11, ACR2, ACG2, ACB2);
   else if (!cs && (ui == 1 || (!ui && page == PG_HOME))) { int lw = logo(16, 9, TOPY - 24); text("AltOS", 16 + lw + 10, 11, ACR2, ACG2, ACB2); } /* the logo where "< Home" goes elsewhere */
   if (wch && !ui) drawitem(page == PG_HOME ? A_WIFI : S_WIFI, 0);
   dirty = 1;
@@ -919,12 +952,15 @@ static void phstate(void) { /* after a new report: switch screens when the call 
 }
 static void phread(void) { /* reports from altos-phoned: "P missed muted", then "C id state dir mode secs number" per call, or "E message" */
   char b[1100]; ssize_t n = recv(phfd, b, sizeof b - 1, MSG_DONTWAIT);
-  if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) { close(phfd); phfd = -1; npc = 0; phstate(); return; }
+  if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) { close(phfd); phfd = -1; npc = 0; csig = -1; strcpy(crat, "-"); phstate(); return; }
   if (n < 0) return; b[n] = 0;
   if (b[0] == 'E' && b[1] == ' ') { int k = 0; for (char *c = b + 2; *c && *c != '\n' && k < 99; c++) pmsg[k++] = *c >= 32 && *c < 127 ? *c : '?'; pmsg[k] = 0; pmsg_t = now(); if (page == PG_PHONE && !cs && !ui) drawnumber(); return; }
   if (b[0] != 'P') return;
   int m, mu, oldmiss = pmissed; char *l = b; if (sscanf(l, "P %d %d", &m, &mu) != 2 || m < 0 || m > 9999 || (mu != 0 && mu != 1)) return;
   pmissed = m; pmuted = mu; npc = 0;
+  { int sb = -1; char sr[8] = "-", *q = strstr(b, "\nS "); /* the signal, right after the P line */
+    if (q && (sscanf(q + 3, "%d %7s", &sb, sr) != 2 || sb < -1 || sb > 4 || (strcmp(sr, "-") && strcmp(sr, "LTE") && strcmp(sr, "5G") && strcmp(sr, "3G") && strcmp(sr, "2G") && strcmp(sr, "EV") && strcmp(sr, "1x")))) { sb = -1; strcpy(sr, "-"); }
+    if (sb != csig || strcmp(sr, crat)) { csig = sb; strcpy(crat, sr); if (on) status(0); } }
   while ((l = strchr(l, '\n')) && *++l && npc < 4) {
     struct pcall c; char num[32]; int mode;
     if (sscanf(l, "C %d %d %d %d %d %31s", &c.id, &c.state, &c.dir, &mode, &c.secs, num) != 6 || c.id < 0 || c.id > 255 || c.state < 0 || c.state > 12 || strlen(num) > 20) continue;

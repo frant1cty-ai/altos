@@ -19,6 +19,8 @@ static int nalert, alevel, ncont;
 #define CONTACTS_FILE "./contacts"
 #define WALL_FILE "./wallpaper"
 #define UNREAD_INIT() ((void)0)
+#define WLAN_STATE "./operstate"
+#define WIRELESS_FILE "./wireless"
 #define main altos_main
 #include "altos-term.c"
 #undef main
@@ -360,6 +362,43 @@ SW("\033[?1000l\033[?1006l");TX(300,400);NOINPUT("no click if the program did no
   if(i%1000==0)PHS(i%2000?"P 0 0\nC 7 3 2 3 1 6045550006\n":"P 0 0\nC 7 2 2 3 -1 6045550006\n");if(ui!=1)esc++;char*g=PHGOT();if(*g&&strncmp(g,"ANSWER 7",8)&&strncmp(g,"END 7",5)&&strncmp(g,"MUTE",4))odd++;}
   CK("20,000 random touches during a call: never unlocked",!esc);CK("and only Answer, End or Mute were ever sent",!odd);}
  PHS("P 0 0\n");close(ph);phread();CK("service gone: no call",cs==0&&phfd<0);unlink(PIN_FILE);fails=0;until=0;ui=0;leave();setpage(PG_HOME);}
+ /* signal meters: Wi-Fi from wlan0's state and /proc/net/wireless, cell from altos-phoned's "S BARS RAT" line */
+ {
+#define WSET(st_,w_) do{const char*wv_=(w_);FILE*f_=fopen("./operstate","w");fputs(st_,f_);fclose(f_);if(wv_){f_=fopen("./wireless","w");fputs("Inter-| sta-|   Quality        |   Discarded packets\n face | tus | link level noise |  nwid  crypt\n",f_);fputs(wv_,f_);fclose(f_);}else unlink("./wireless");}while(0)
+#define MLITN(x0_,x1_) ({int n_=0;uint32_t c_=px(232,228,220);for(int y_=0;y_<TOPY-6;y_++)for(int x_=(x0_);x_<(x1_);x_++)if(((uint32_t*)(fb+(size_t)y_*ST))[x_]==c_)n_++;n_;})
+#define MACN(x0_,x1_) ({int n_=0;uint32_t c_=px(ACR2,ACG2,ACB2);for(int y_=0;y_<TOPY-6;y_++)for(int x_=(x0_);x_<(x1_);x_++)if(((uint32_t*)(fb+(size_t)y_*ST))[x_]==c_)n_++;n_;})
+  int cx0=W-14-MW,cx1=cx0+44,wx0=cx1+18,wx1=W-14;
+  unlink("./operstate");unlink("./wireless");CK("no wlan0: Wi-Fi off",wifisig()==-1);
+  WSET("dormant","wlan0: 0000   70.  -40.  -256        0      0      0      0      0        0\n");CK("not joined: off, whatever the level says",wifisig()==-1);
+  WSET("up",0);CK("joined, no wireless file: level unknown",wifisig()==5);
+  WSET("up","wlan0: 0000   70.  -40.  -256        0      0      0      0      0        0\n");CK("-40 dBm: 4 bars",wifisig()==4);
+  WSET("up","wlan0: 0000   40.  -70.  -256        0      0      0      0      0        0\n");CK("-70 dBm: 2 bars",wifisig()==2);
+  WSET("up","wlan0: 0000   10.  -95.  -256        0      0      0      0      0        0\n");CK("-95 dBm: 0 bars",wifisig()==0);
+  WSET("up","wlan0: 0000   50.  196.  0        0      0      0      0      0        0\n");CK("level as an unsigned byte (196 = -60 dBm): 3 bars",wifisig()==3);
+  WSET("up","wlan0: 0000   0.  0.  0        0      0      0      0      0        0\n");CK("level 0 (a hotspot): unknown",wifisig()==5);
+  WSET("up","wlan0: zz \377\033[31m\n");CK("garbage: unknown, not a full meter",wifisig()==5);
+  WSET("up","wlan1: 0000   70.  -40.  -256        0\n");CK("another interface only: unknown",wifisig()==5);
+  int sv[2];socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_NONBLOCK,0,sv);phfd=sv[0];int ph=sv[1];unlink(PIN_FILE);ui=0;leave();setpage(PG_HOME);
+  WSET("up","wlan0: 0000   70.  -40.  -256        0      0      0      0      0        0\n");
+  PHS("P 0 0\n");CK("no signal line (an older altos-phoned): unknown",csig==-1);
+  PHS("P 0 0\nS 3 LTE\n");CK("S 3 LTE read",csig==3&&!strcmp(crat,"LTE"));status(1);
+  CK("3 of 4 cell bars lit",MLITN(cx0,cx1)>0&&MLITN(cx0+36,cx1)==0&&MLITN(cx0+24,cx0+32)>0);CK("Wi-Fi fan lit",MLITN(wx0,wx1)>200);CK("LTE in the bar",strstr(stold,"LTE ")||strstr(stold,"LTE|"));
+  CK("the meters stay right of the text",!strstr(stold,"wifi"));shot("bar-signal.png");
+  PHS("P 0 0\nS 4 LTE\nC 1 3 1 3 5 6045551234\n");CK("signal and a call in one report",csig==4&&npc==1);PHS("P 0 0\nS 4 LTE\n");
+  PHS("P 0 0\nS 0 -\n");status(1);CK("no service: no bars lit, 'no svc' in the bar",csig==0&&MLITN(cx0,cx1)==0&&strstr(stold,"no svc"));
+  PHS("P 0 0\nS 2 3G\n");CK("3G read",csig==2&&!strcmp(crat,"3G"));
+  PHS("P 0 0\nS 9 LTE\n");CK("bars out of range: unknown",csig==-1);
+  PHS("P 0 0\nS 2 \033[31m\n");CK("an unknown network name: unknown",csig==-1&&!strcmp(crat,"-"));
+  PHS("P 0 0\nS 2 LTELTELTE\n");CK("an overlong name: unknown",csig==-1);
+  PHS("P 0 0\nS -1 -\n");status(1);CK("unknown: nothing lit, no label",MLITN(cx0,cx1)==0&&!strstr(stold,"no svc"));
+  WSET("down",0);status(1);CK("Wi-Fi off: fan dark",MLITN(wx0,wx1)==0&&MACN(wx0,wx1)==0);
+  WSET("up",0);status(1);CK("joined, level unknown: fan in the accent colour",MACN(wx0,wx1)>200);
+  ui=1;status(1);CK("the meters show on the lock screen too",MACN(wx0,wx1)>200);ui=0;
+  PHS("P 0 0\nS 1 LTE\n");unsigned sd=17;for(int i=0;i<20000;i++){char b[200];int n=rand_r(&sd)%199;b[0]='P';b[1]=' ';for(int k=2;k<n;k++)b[k]=rand_r(&sd)%4?"PSC E0123456789\n -LTE3G"[rand_r(&sd)%23]:rand_r(&sd)%256;b[n<2?2:n]=0;send(ph,b,n<2?2:n,0);phread();
+   if(csig<-1||csig>4||strlen(crat)>3)break;}
+  CK("20,000 random reports: signal always in range",csig>=-1&&csig<=4&&strlen(crat)<=3);
+  PHS("P 0 0\nS 3 LTE\n");close(ph);phread();CK("service gone: unknown",csig==-1&&phfd<0);
+  unlink("./operstate");unlink("./wireless");leave();setpage(PG_HOME);}
  /* photos from Texts: shown only unlocked on the app page, any tap closes, nothing reaches the terminal, lock/home/off/call drop it */
  {
 #define PWRITE(w_,h_,c_,mode_,magic_) do{FILE*f_=fopen("./altos-photo.tmp","wb");uint32_t h3_[3]={0,(w_),(h_)};memcpy(h3_,(magic_),4);fwrite(h3_,12,1,f_);for(long k_=0;k_<(long)(w_)*(h_);k_++){uint32_t c4_=(c_);fwrite(&c4_,4,1,f_);}fclose(f_);chmod("./altos-photo.tmp",(mode_));rename("./altos-photo.tmp","./" PHOTO_NAME);}while(0)

@@ -13,11 +13,33 @@ open(fake, 'w').write('#!/bin/sh\necho "$*" >> %s/audio.log\n[ "$1" = mute ] && 
 for f in ('audio.log', 'calls', 'missed', 'ring.log'):
     try: os.unlink(D + '/' + f)
     except FileNotFoundError: pass
-subprocess.check_call(['gcc', '-O1', '-g', '-Wall', '-Wno-misleading-indentation', '-fsanitize=address,undefined', '-DTEST_FD=3', '-DTEST_PORT=1',
+subprocess.check_call(['gcc', '-O1', '-g', '-Wall', '-Wno-misleading-indentation', '-fsanitize=address,undefined', '-DTEST_FD=3', '-DTEST_NAS_FD=4', '-DSIG_EVERY=1', '-DTEST_PORT=1',
     '-DSOCK_PATH="%s/sock"' % D, '-DLOG_FILE="%s/calls"' % D, '-DMISSED_FILE="%s/missed"' % D, '-DAUDIO_CMD="%s"' % fake, '-DRING_CMD="%s"' % ringfake, '-DUI_FILE="%s/ui.conf"' % D, '-o', B, src])
 m, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
-fd = theirs.fileno()
-p = subprocess.Popen([B], pass_fds=sorted({fd, 3}), preexec_fn=(lambda: os.dup2(fd, 3)) if fd != 3 else None, stderr=open(D + '/phoned.err', 'w'))
+nas, nastheirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)  # the modem's network service (signal)
+# the service sees the voice socket as fd 3 and the network one as fd 4 (dup'd high first so neither clobbers the other)
+os.dup2(theirs.fileno(), 103); os.dup2(nastheirs.fileno(), 104)
+def kidfds(): os.dup2(103, 3); os.dup2(104, 4)
+p = subprocess.Popen([B], pass_fds=(3, 4, 103, 104), preexec_fn=kidfds, stderr=open(D + '/phoned.err', 'w'))
+os.close(103); os.close(104)
+# a stand-in network service: answers each GET_SIG_INFO (0x4f) from nasmode, in its own thread
+import threading
+nasmode = {'reply': None, 'asks': 0}
+def nasloop():
+    nas.settimeout(0.2)
+    while True:
+        try: d = nas.recv(4096)
+        except socket.timeout: continue
+        except OSError: return
+        if len(d) < 7 or d[0] != 0: continue
+        txn, mid = struct.unpack('<HH', d[1:5]); nasmode['asks'] += 1
+        r = nasmode['reply']
+        if r is None or mid != 0x4f: continue
+        err, extra = r
+        body = struct.pack('<BHHH', 2, 4, 1 if err else 0, err) + extra
+        try: nas.send(struct.pack('<BHHH', 2, txn, 0x4f, len(body)) + body)
+        except OSError: return
+threading.Thread(target=nasloop, daemon=True).start()
 m.settimeout(0.2)
 import atexit; atexit.register(lambda: (p.poll() is None and p.kill(), subprocess.run(['pkill', '-x', 'fakeaudio']), subprocess.run(['pkill', '-x', 'fakering'])))
 
@@ -147,6 +169,34 @@ for mode, want, what in ((1, 'ring 0', 'vibrate: the ringer only buzzes'), (2, N
     ind([]); state['calls'] = []; serve(1)
 open(D + '/ui.conf', 'w').write('200 2 0 1 9\n')
 
+# signal: the network service is asked every SIG_EVERY s and the bars reach clients as "S BARS RAT"
+def sigwait(want, secs=8):
+    end, last = time.time() + secs, None
+    while time.time() < end:
+        drain(); cmd('LIST'); s = snap(0.6)
+        if s and s.startswith('P '):
+            last = [l for l in s.split('\n') if l.startswith('S ')]
+            if last and last[0] == want: return True
+    print('   last signal line:', last); return False
+def lte(rsrp, rssi=-60): return struct.pack('<BHbbhh', 0x14, 6, rssi, -10, rsrp, 50)
+ck(nasmode['asks'] > 0, 'asks the network service for the signal')
+nasmode['reply'] = (0, lte(-100)); ck(sigwait('S 2 LTE'), 'LTE at -100 dBm RSRP: 2 bars')
+nasmode['reply'] = (0, lte(-80)); ck(sigwait('S 4 LTE'), 'LTE at -80 dBm: 4 bars')
+nasmode['reply'] = (0, lte(-118)); ck(sigwait('S 0 LTE'), 'LTE at -118 dBm: 0 bars, still LTE')
+nasmode['reply'] = (0, struct.pack('<BHbh', 0x13, 3, -95, -8)); ck(sigwait('S 3 3G'), '3G (WCDMA) at -95 dBm RSSI: 3 bars')
+nasmode['reply'] = (0, struct.pack('<BHb', 0x12, 1, -105)); ck(sigwait('S 1 2G'), '2G (GSM) at -105 dBm: 1 bar')
+nasmode['reply'] = (0, lte(-100) + struct.pack('<BHbh', 0x13, 3, -60, -2)); ck(sigwait('S 2 LTE'), 'LTE is preferred over 3G when both are given')
+nasmode['reply'] = (0, lte(0x7fff)); ck(sigwait('S 0 -'), 'impossible values: no service, not a full meter')
+nasmode['reply'] = (0x4a, b''); ck(sigwait('S 0 -'), 'no signal information (error): no service')
+nasmode['reply'] = (0, lte(-90)); ck(sigwait('S 3 LTE'), 'and back')
+nasmode['reply'] = (0, struct.pack('<BH', 0x14, 60) + b'\x01'); ck(sigwait('S 0 -'), 'truncated TLV: no service')
+nasmode['reply'] = None; ck(sigwait('S -1 -', 25), 'network service stops answering: unknown')
+nasmode['reply'] = (0, lte(-100)); ck(sigwait('S 2 LTE', 10), 'answers again: back')
+# a call still works while the signal is polled
+drain(); ind([(6, 2, 2, 3)], [(6, b'6045550004')]); state['calls'] = [(6, 2, 2, 3)]; s = snap()
+ck(s and 'C 6 2 2 3 -1 6045550004' in s and '\nS 2 LTE\n' in s, 'call and signal in one report')
+ind([]); state['calls'] = []; serve(1)
+
 # hostile modem data: truncated and oversized TLVs, garbage indications
 rnd = random.Random(3); m.settimeout(10)
 ST = [0, 1, 4, 5, 7, 8, 9, 10, 11, 200]
@@ -161,6 +211,12 @@ for i in range(1000):
     if i % 50 == 0: serve(0.02)
     if i % 250 == 0: print('   fuzz %d, %.0f s' % (i, time.time() - t0), flush=True)
 m.settimeout(0.2); ind([]); state['calls'] = []; serve(2)
+rnd = random.Random(5)
+for i in range(25):  # hostile signal answers
+    ex = bytes(rnd.randrange(256) for _ in range(rnd.randrange(30)))
+    if i % 2: ex = struct.pack('<BH', rnd.choice([0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x17]), rnd.randrange(8)) + ex
+    nasmode['reply'] = (rnd.choice([0, 0, 0x4a]), ex); drain(); cmd('LIST'); serve(1.2)
+nasmode['reply'] = (0, lte(-100))
 ck(p.poll() is None, '1000 malformed modem messages: still running')
 drain(); cmd('LIST'); s = snap(); ck(s and s.startswith('P '), 'and still answering')
 p.terminate(); p.wait(5)

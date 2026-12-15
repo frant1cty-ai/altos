@@ -77,7 +77,11 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
   The wallpaper is drawn only behind home and the lock screen (`bgon()`), never behind the terminal, settings, a PIN change or a call.
 - Text alerts: Ring = chime + buzz (`altos-ring-run LEVEL once`), Vibrate = buzz, Silent = nothing; Ring and Vibrate turn the screen on
   for about 12 s (locked if a PIN is set). No sound or wake during a call. Tapping the bar line opens Texts; it is never shown while locked.
-- The accent colour is purple (#9370DB, the ACR/ACG/ACB macros in altos-term.c); warnings are red. Temperatures come from the `cpu*-usr` thermal zones.
+- The accent colour is purple (#9370DB, the ACR/ACG/ACB macros in altos-term.c); warnings are red.
+- Signal meters (right of the bar, every page): cell bars from altos-phoned's `S BARS RAT` line (bars 0-4; RAT LTE/5G/3G/2G/EV/1x;
+  `S 0 -` no service, shown as "no svc"; `S -1 -` unknown: dark bars, no label), and a Wi-Fi fan from wlan0's level in
+  `/proc/net/wireless` (dark when not joined; all arcs purple when joined but no level, e.g. as a hotspot). Thresholds:
+  LTE RSRP -85/-95/-105/-115, 3G/2G RSSI -89/-97/-103/-107, Wi-Fi -55/-66/-77/-88 dBm. Temperatures come from the `cpu*-usr` thermal zones.
 - Test build flags: see `tools/uitest.sh`. Do not name a test variable `fails`: the program has one, and C merges them.
 
 - The home screen and settings are drawn only when `ui == 0` and act only on release of a touch that began after the last
@@ -98,6 +102,8 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
   Ringing: altos-phoned starts `/opt/altos-audio/altos-ring-run LEVEL` (chime on stream hw:0,1 + vibration) while a call rings
   in; volume buttons send SILENCE. 10 s into a connected call altos-term turns the screen off without locking.
   Never place test calls to numbers the user has not given you in this session, and never to emergency numbers.
+  altos-phoned also asks the modem's network service (QMI NAS, QRTR service 3, GET_SIG_INFO 0x4F) for the signal every 15 s on a
+  second socket that never blocks the voice code; three unanswered asks make it look the port up again and report unknown.
 - Picture/group messages (MMS): `altos-mms` (`os/sms/altos-mms.c`, codec `os/sms/mms.h`) downloads what a WAP push announces,
   only over mobile data and never while roaming, into `/var/lib/altos/sms/mms/`; `sms` lists them with file paths, Texts opens
   photos full screen (see altos-photo above); `mms send N[,N...] [-m TEXT] PHOTO...` sends. Mobile data connects on APN `sp.telus.com` (Telus MMS only works there; override `/etc/altos/data-apn`,
