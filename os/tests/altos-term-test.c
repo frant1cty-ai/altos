@@ -19,6 +19,7 @@ static int nalert, alevel, ncont;
 #define CONTACTS_FILE "./contacts"
 #define WALL_FILE "./wallpaper"
 #define UNREAD_INIT() ((void)0)
+#define CHEAT_FILE "./cheat.md"
 #define main altos_main
 #include "altos-term.c"
 #undef main
@@ -98,7 +99,21 @@ bar();CK("Home in the bar goes home",page==PG_HOME);shot("home.png");CK("the log
 {int ok=1;for(int i=0;i<A_N;i++){int x,y,w,h;box(PG_HOME,i,&x,&y,&w,&h);if(itemat(x+w/2,y+h/2)!=i||itemat(x+1,y+1)!=i||itemat(x+w-1,y+h-1)!=i)ok=0;}CK("every home tile is where it is drawn",ok);}
 napp=0;item(A_TERM);CK("Terminal opens a shell window",page==PG_APP&&napp==1&&strstr(lastapp,"new-window -S -n shell"));bar();
 item(A_CLAUDE);CK("Claude selects window 0",page==PG_APP&&strstr(lastapp,"main:0"));bar();
-item(A_WIFI);CK("Wi-Fi runs wifi-connect in a window",page==PG_APP&&strstr(lastapp,"wifi-connect"));bar();
+/* the Cheat sheet tile (it replaced Wi-Fi, which stays in Settings): the logo as its icon, a read-only page that scrolls */
+{int x,y,w,h;box(PG_HOME,A_CHEAT,&x,&y,&w,&h);CK("the logo is the Cheat sheet tile's icon",purple(x,y,x+w,y+180)>800);CK("and not on the other tiles",!purple(60,590,520,770)&&!purple(560,1200,1020,1380));
+ int ok=1;for(int i=0;i<NT;i++)if(!strcmp(tname[i],"Wi-Fi"))ok=0;CK("no Wi-Fi tile on home",ok&&!strcmp(tname[A_CHEAT],"Cheat sheet"));}
+rename("./cheat.md","./cheat.md.real");napp=0;item(A_CHEAT);CK("Cheat sheet opens its page, no window",page==PG_CHEAT&&!napp);CK("a missing file says where it goes",ncl>0&&ncl<4&&lit(0,CY0,W,CY0+3*CH)>200);bar();
+rename("./cheat.md.real","./cheat.md");item(A_CHEAT);shot("cheat.png");CK("the cheat sheet is read",ncl>crows());CK("the logo by its title",purple(W-260,80,W-40,220)>300);NOINPUT("the cheat sheet sends nothing");
+{int ok=1,code=0,head=0,hdr=0,mark=0;for(int i=0;i<ncl;i++){if(cl[i].n>cwid())ok=0;char b[CMAXW*4+1];int k=0;for(int j=0;j<cl[i].n;j++){uint32_t c=cl[i].c[j];b[k++]=c<128?(char)c:'?';if(c<32||c==0xfe0f)mark++;}b[k]=0;
+  if(strstr(b,"`")||strstr(b,"**")||strstr(b,"|---"))mark++;if(strstr(b,"What it does"))hdr++;if(cl[i].k==CK_CODE&&strstr(b,"sh tools/ssh.sh"))code++;if(cl[i].k==CK_HEAD&&strstr(b,"Logs"))head++;}
+ CK("every line fits the screen",ok);CK("commands are code lines, headings are headings",code>0&&head==1);CK("no table headers, backticks, bold marks or selectors",!hdr&&!mark);}
+{uint8_t*a=snap();T[0].x=500;T[0].y=1600;tdown(&T[0]);T[0].y-=CH*10+5;tmove(&T[0]);tup(&T[0]);uint8_t*b=snap();CK("dragging up scrolls down by whole lines",ctop==10&&page==PG_CHEAT&&memcmp(a,b,(size_t)ST*H));free(a);free(b);
+ tdown(&T[0]);T[0].y+=CH*30;tmove(&T[0]);tup(&T[0]);CK("and back down to the top, no further",ctop==0);cscroll(100000);CK("the end stops with the last line on screen",ctop==ncl-crows());cscroll(-100000);CK("the top too",ctop==0);NOINPUT("scrolling sends nothing");}
+{int x,y,w,h;box(PG_HOME,A_SET,&x,&y,&w,&h);T[0].x=x+w/2;T[0].y=y+h/2;tdown(&T[0]);tup(&T[0]);CK("a tap where a home tile was does nothing on the cheat sheet",page==PG_CHEAT&&!napp);}
+ui=1;drawpin();{uint8_t*a=snap();cscroll(5);cdraw();uint8_t*b=snap();CK("never drawn or scrolled while locked",!memcmp(a,b,(size_t)ST*H)&&ctop==0);free(a);free(b);}leave();CK("unlocks back to the cheat sheet",page==PG_CHEAT);
+{rename("./cheat.md","./cheat.md.real");FILE*f=fopen("./cheat.md","w");for(int i=0;i<3000;i++){fputs(i%7?"| `":"## ",f);for(int j=0;j<i%1500;j++)fputc("ab |`*\\\x01\xe2\x80\xae\xff "[j%14],f);fputs(i%3?" | x |\n":"\n```\n",f);}fclose(f);item(A_CHEAT);int ok=1;for(int i=0;i<ncl;i++){if(cl[i].n>cwid())ok=0;for(int j=0;j<cl[i].n;j++)if(cl[i].c[j]<32||cl[i].c[j]==0x202e)ok=0;}
+ cscroll(100000);cscroll(-7);CK("a hostile file stays in bounds",ok&&ncl<=CMAXL&&page==PG_CHEAT);rename("./cheat.md.real","./cheat.md");}
+bar();CK("Home from the cheat sheet",page==PG_HOME);
 /* Spotify */
 muid=getuid();unlink(MUSIC_SOCK);mclear();napp=0;item(A_MUSIC);CK("Spotify opens its launcher",page==PG_APP&&napp==1&&strstr(lastapp,"altos-spotify"));CK("not listening yet: it keeps trying",msync_until>0);
 pid_t mp=mserve();mstate("Paused");{char w[40];snprintf(w,40,"voldown 100\nvolup %d\n",vol*100/15);msync_next=0;mtick();CK("once it listens it gets our volume",mhas(w)&&!msync_until);}bar();
@@ -114,6 +129,7 @@ mstate("Paused");mclear();item(A_TUBE);CK("but leaves paused music alone",mquiet
 {int x,y,w,h;box(PG_HOME,A_TERM,&x,&y,&w,&h);napp=0;T[0].x=x+20;T[0].y=y+20;tdown(&T[0]);T[0].y=y-100;tmove(&T[0]);tup(&T[0]);CK("sliding off a tile opens nothing",!napp&&page==PG_HOME);}
 item(A_SET);CK("Settings opens",page==PG_SET);shot("settings.png");CK("the logo on Settings",purple(W-260,80,W-40,220)>300&&!purple(0,0,300,TOPY-6));CK("the credit line on Settings",lit(0,2080,W,2120)>500);
 {int ok=1;for(int i=0;i<S_N;i++){int x,y,w,h;box(PG_SET,i,&x,&y,&w,&h);if(itemat(x+w/2,y+h/2)!=i)ok=0;}CK("every settings row is where it is drawn",ok);}
+napp=0;item(S_WIFI);CK("Wi-Fi in Settings runs wifi-connect in a window",page==PG_APP&&napp==1&&strstr(lastapp,"wifi-connect"));bar();item(A_SET);
 {int x,y,w,h;box(PG_SET,S_BRIGHT,&x,&y,&w,&h);T[0].x=0;T[0].y=y+h/2;tdown(&T[0]);CK("slider floor",bright==10);T[0].x=W;tmove(&T[0]);CK("slider cap",bright==255);T[0].x=SLX+(W-80-SLX)/2;tmove(&T[0]);tup(&T[0]);CK("slider middle",bright>120&&bright<140);int b=bright;bright=1;loadui();CK("brightness saved on release",bright==b);}
 {int q=sleepi;item(S_SLEEP);CK("sleep cycles",sleepi==(q+1)%5);int b=bright,z=sleepi;bright=1;sleepi=0;loadui();CK("settings persist",bright==b&&sleepi==z);}
 item(S_KBD);CK("keyboard setting toggles",kbmode==0&&page==PG_SET);item(S_KBD);CK("and back",kbmode==1);
