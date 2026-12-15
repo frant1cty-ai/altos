@@ -15,11 +15,12 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #ifndef FIFO
 #define FIFO "/run/altos-play/url"
 #endif
-static int ev, slotfree[VSLOTS] = {1, 1, 1}, blocked = 1, full; /* full: V_MODE 1, the picture turned clockwise for landscape */ static uint32_t epoch; static mpv_handle *m;
+static int ev, slotfree[VSLOTS] = {1, 1, 1}, blocked = 1, full; /* full: V_MODE 1, the picture turned clockwise for landscape */ static uint32_t epoch; static mpv_handle *m; static time_t lastreload = -10;
 static void wake(void *u) { (void)u; uint64_t one = 1; if (write(ev, &one, 8) < 0) {} }
 static void tell(uint32_t type, uint32_t a) { struct vmsg x = {VMAGIC, type, a, epoch}; send(3, &x, sizeof x, MSG_DONTWAIT | MSG_NOSIGNAL); }
 static void cmd(const char *a, const char *b, const char *c) { const char *v[] = {a, b, c, 0}; mpv_command_async(m, 0, v); }
@@ -41,9 +42,17 @@ int main(int c, char **v) {
      follows the terminal's V_VOLUME. Without a sound card it falls back to no sound. */
   mpv_set_option_string(m, "ao", "alsa"); mpv_set_option_string(m, "audio-device", "alsa/plughw:0,0");
   mpv_set_option_string(m, "audio-fallback-to-null", "yes"); mpv_set_option_string(m, "volume", "0"); mpv_set_option_string(m, "volume-max", "100");
+  /* The phone's PCM driver refuses mpv's default buffer request (float, 100 ms) and falls back to 5.6 s in 348 ms periods; its
+     position only moves once a period, so mpv misjudges the sound by about 0.6 s and drops nearly every video frame. 16-bit sound
+     gets 100 ms in 25 ms periods (exact sync); mpv's own 1 s buffer covers the hiccups. After a sound underrun this driver stalls
+     every write until the device is reopened, so an underrun reopens it (ao-reload, below). */
+  mpv_set_option_string(m, "audio-format", "s16"); mpv_set_option_string(m, "alsa-buffer-time", "100000"); mpv_set_option_string(m, "alsa-periods", "4");
+  mpv_set_option_string(m, "audio-buffer", "1");
   if (mpv_initialize(m) < 0) return 1;
 #ifdef TEST_LOG
   mpv_request_log_messages(m, "info");
+#else
+  mpv_request_log_messages(m, "warn");
 #endif
   mpv_render_context *r; mpv_render_param cp[] = {{MPV_RENDER_PARAM_API_TYPE, (void *)MPV_RENDER_API_TYPE_SW}, {0, 0}}; if (mpv_render_context_create(&r, m, cp) < 0) return 1;
   mpv_set_wakeup_callback(m, wake, 0); mpv_render_context_set_update_callback(r, wake, 0);
@@ -61,7 +70,9 @@ int main(int c, char **v) {
       else if (x.type == V_PAUSE) { blocked = 1; mpv_set_property_string(m, "pause", "yes"); }
       else if (x.type == V_EPOCH) { epoch = x.epoch; blocked = 0; redraw = 1; for (int i = 0; i < VSLOTS; i++) slotfree[i] = 1; }
       else if (x.type == V_TOGGLE) cmd("cycle", "pause", 0);
-      else if (x.type == V_SEEK) { char b[16]; int d = (int)x.a - 1000; if (d > 600) d = 600; if (d < -600) d = -600; snprintf(b, 16, "%d", d); cmd("seek", b, "relative"); }
+      else if (x.type == V_SEEK) { char b[16]; int d = (int)x.a - 1000; if (d > 600) d = 600; if (d < -600) d = -600; snprintf(b, 16, "%d", d); cmd("seek", b, "relative");
+        /* the driver breaks on the reset a seek does: start the sound on a freshly opened device instead */
+        cmd("ao-reload", 0, 0); struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); lastreload = ts.tv_sec; }
       else if (x.type == V_STOP) cmd("stop", 0, 0);
       else if (x.type == V_MODE && x.a <= 1) { if ((int)x.a != full) { full = x.a; cmd("vf", full ? "set" : "clr", full ? "transpose=clock" : ""); } redraw = 1; }
       else if (x.type == V_VOLUME && x.a <= 100) { char b[8]; snprintf(b, 8, "%u", x.a); mpv_set_property_string(m, "volume", b); }
@@ -73,6 +84,9 @@ int main(int c, char **v) {
 #ifdef TEST_LOG
       if (e->event_id == MPV_EVENT_LOG_MESSAGE) { mpv_event_log_message *l = e->data; fprintf(stderr, "[%s] %s", l->prefix, l->text); }
 #endif
+      if (e->event_id == MPV_EVENT_LOG_MESSAGE) { mpv_event_log_message *l = e->data; /* sound underrun: reopen the device before the driver stalls */
+        if (l->prefix && l->text && ((!strcmp(l->prefix, "cplayer") && strstr(l->text, "underrun detected")) || (!strcmp(l->prefix, "ao/alsa") && strstr(l->text, "timed out")))) {
+          struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); if (ts.tv_sec - lastreload >= 2) { lastreload = ts.tv_sec; cmd("ao-reload", 0, 0); } } }
       if (e->event_id == MPV_EVENT_END_FILE) tell(V_HIDE, 0); }
     uint64_t f = mpv_render_context_update(r); int play = 0; mpv_get_property(m, "idle-active", MPV_FORMAT_FLAG, &play); play = !play; int vid = 0; mpv_get_property(m, "vo-configured", MPV_FORMAT_FLAG, &vid); play = play && vid;
     if ((f & MPV_RENDER_UPDATE_FRAME) || (redraw && play)) {
