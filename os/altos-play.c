@@ -42,11 +42,12 @@ int main(int c, char **v) {
      follows the terminal's V_VOLUME. Without a sound card it falls back to no sound. */
   mpv_set_option_string(m, "ao", "alsa"); mpv_set_option_string(m, "audio-device", "alsa/plughw:0,0");
   mpv_set_option_string(m, "audio-fallback-to-null", "yes"); mpv_set_option_string(m, "volume", "0"); mpv_set_option_string(m, "volume-max", "100");
-  /* The phone's PCM driver refuses mpv's default buffer request (float, 100 ms) and falls back to 5.6 s in 348 ms periods; its
-     position only moves once a period, so mpv misjudges the sound by about 0.6 s and drops nearly every video frame. 16-bit sound
-     gets 100 ms in 25 ms periods (exact sync); mpv's own 1 s buffer covers the hiccups. After a sound underrun this driver stalls
-     every write until the device is reopened, so an underrun reopens it (ao-reload, below). */
-  mpv_set_option_string(m, "audio-format", "s16"); mpv_set_option_string(m, "alsa-buffer-time", "100000"); mpv_set_option_string(m, "alsa-periods", "4");
+  /* The phone's PCM driver refuses most buffer requests (which ones depends on rate and channels) and then falls back to 5.6 s in
+     348 ms periods; its position only moves once a period, so mpv misjudges the sound by about 0.6 s and drops nearly every video
+     frame. Always 16-bit stereo 48 kHz with 160 ms in 8 periods: accepted, 20 ms periods (exact sync); mpv's own 1 s buffer covers
+     the hiccups. After a sound underrun this driver stalls every write until the device is reopened (ao-reload, below). */
+  mpv_set_option_string(m, "audio-format", "s16"); mpv_set_option_string(m, "audio-samplerate", "48000"); mpv_set_option_string(m, "audio-channels", "stereo");
+  mpv_set_option_string(m, "alsa-buffer-time", "160000"); mpv_set_option_string(m, "alsa-periods", "8");
   mpv_set_option_string(m, "audio-buffer", "1");
   if (mpv_initialize(m) < 0) return 1;
 #ifdef TEST_LOG

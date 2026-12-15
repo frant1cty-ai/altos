@@ -18,6 +18,10 @@ static void tell(uint32_t t,uint32_t a){struct vmsg m={VMAGIC,t,a,ep};send(S,&m,
 static void run(double s,int rel){double e=now()+s;frames=hides=0;wrong=0;while(now()<e){struct pollfd p={S,POLLIN,0};poll(&p,1,20);struct vmsg m;while(recv(S,&m,sizeof m,MSG_DONTWAIT)==sizeof m){if(m.type==V_FRAME){frames++;if(m.epoch!=ep)wrong++;last=m.a;if(chk&&m.a<VSLOTS){const uint8_t*q=M+VFRAME*m.a+(chk==1?((size_t)300*VW+30):((size_t)150*VW+540))*4;if(q[0]<6&&q[1]<6&&q[2]<6)wrongway++;}if(rel)tell(V_RELEASE,m.a);}else hides++;}}}
 int main(int c,char**v){int sv[2];socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,sv);S=sv[0];int f=memfd_create("v",MFD_CLOEXEC|MFD_ALLOW_SEALING);ftruncate(f,VFRAME*VSLOTS);fcntl(f,F_ADD_SEALS,F_SEAL_SHRINK|F_SEAL_GROW|F_SEAL_SEAL);M=mmap(0,VFRAME*VSLOTS,PROT_READ,MAP_SHARED,f,0);
  pid_t p=fork();if(!p){int a=fcntl(sv[1],F_DUPFD,20),b=fcntl(f,F_DUPFD,20);dup2(a,3);dup2(b,4);for(int i=5;i<99;i++)close(i);execv(v[1],v+1);_exit(127);}close(sv[1]);
+ if(getenv("PLAYMODE")){/* plain playback of whatever the player loads (a real stream in a test build): frames each second */
+  tell(V_EPOCH,0);tell(V_TOGGLE,0);int tot=0,n=0;for(int i=0;i<40;i++){run(1,1);printf(" %d",frames);fflush(stdout);if(frames)n++;if(n>2)tot+=frames;}
+  printf("\n   %d frames once playing (%d s)\n",tot,n>2?n-2:0);ck(n>10&&tot>=(n-2)*25,"plays at about 30 frames a second");
+  close(S);sleep(2);waitpid(p,0,WNOHANG);kill(p,9);printf("player host failed=%d\n",bad);return bad;}
  if(getenv("SEEKMODE")){/* sound stress: twelve jumps back and forth; the player must keep its picture (and, by its log, its sound) going */
   tell(V_EPOCH,0);tell(V_TOGGLE,0);run(2,1);int tot=0,low=0;for(int i=0;i<12;i++){tell(V_SEEK,i%2?992:1008);run(1.5,1);printf("   jump %d: %d frames in 1.5 s\n",i,frames);tot+=frames;low+=frames<20;}
   ck(tot>=12*20,"keeps playing through twelve jumps");ck(low<=1,"no jump stalls the picture");run(3,1);printf("   %d frames in 3 s after the jumps\n",frames);ck(frames>=80,"smooth after the jumps");
