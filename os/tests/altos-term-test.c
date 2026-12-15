@@ -66,7 +66,7 @@ tap(K_HIDE);printf("hidden rows %d\n",ROWS);shot("hidden.png");T[0].x=500;T[0].y
 #define NOINPUT(n) do{char b_[99];CK(n,read(pp[0],b_,99)<=0);}while(0)
 /* phone-style keyboard */
 {int gl=1;const uint32_t need[]={0x21e7,0x21ea,0x232b,0x2190,0x2191,0x2192,0x2193,0x20ac,0xa3,0x2022,0x203a,0x273b,0x2709,0x25b6,0x2699,0x260e,0x2637,0xb7};for(unsigned i=0;i<sizeof need/sizeof*need;i++){FT_UInt g;pick(need[i],&g);if(!g||g==FT_Get_Char_Index(face[0],0xFFFD)){printf("   missing glyph %x\n",need[i]);gl=0;}}CK("every symbol on the keys and tiles has a glyph",gl);}
-tap(K_KBD);CK("Phone key switches to the phone keyboard",kbmode==0&&KBY==H-(96+4*150+30)&&ROWS==(KBY-TOPY)/CH);shot("phone.png");
+tap(K_KBD);CK("Phone key switches to the phone keyboard",kbmode==0&&KBY==H-(106+4*165+30)&&ROWS==(KBY-TOPY)/CH);shot("phone.png");
 tap('h');tap('i');expect("phone typing","hi");
 dn(0,'q');T[0].t-=2000;ttick();tup(&T[0]);expect("holding a letter types the letter, never a symbol","q");
 dn(0,'a');dn(1,'s');expect("phone rollover","a");tup(&T[0]);tup(&T[1]);expect("second key","s");
@@ -81,8 +81,8 @@ dn(0,' ');T[0].x+=85;tmove(&T[0]);tup(&T[0]);expect("space slide moves the curso
 for(int e=1;e>=0;e--){extras=e;relayout(0);for(int r=0;r<ROWS;r++){char l[120];snprintf(l,120,"\033[%d;1Hline %02d %s",r+1,r,"the quick brown fox jumps over the lazy dog 0123456789");vterm_input_write(vt,l,strlen(l));}vterm_screen_flush_damage(vs);
  int bad=0;for(int l=0;l<3;l++){sym=l;drawkb();uint8_t*a=snap();for(int r=first();r<nrow();r++){int tot,n=rowlen(r,&tot);for(int i=0;i<n;i++){struct key*k=K(r,i);if(!ischar(k)||k->c==' ')continue;tap(k->c);uint8_t*b=snap();if(memcmp(a,b,(size_t)ST*H)){if(!bad++){size_t o=0;while(a[o]==b[o])o++;printf("   first mark: layer %d key %x at x %zu y %zu\n",l,k->c,o%ST/4,o/ST);shot("mark.png");}}free(b);}}free(a);}
  char sb[4096];while(read(pp[0],sb,4096)>0);sym=0;drawkb();CK(e?"popups leave no marks (extra row on)":"popups leave no marks over the terminal (extra row off)",!bad);}
-CK("extra row off gives the terminal more rows",ROWS==(H-(4*150+30)-TOPY)/CH);extras=1;relayout(0);
-tap(K_KBD);CK("Term key switches back to the terminal keyboard",kbmode==1&&KBY==H-780);{char b[40];rdstr(UI_FILE,b,40);CK("keyboard choice is saved",!strcmp(b,"200 2 1 1 6 1 0"));}
+CK("extra row off gives the terminal more rows",ROWS==(H-(4*165+30)-TOPY)/CH);extras=1;relayout(0);
+tap(K_KBD);CK("Term key switches back to the terminal keyboard",kbmode==1&&KBY==H-858);{char b[40];rdstr(UI_FILE,b,40);CK("keyboard choice is saved",!strcmp(b,"200 2 1 1 6 1 0"));}
 unlink(PIN_FILE);unlink(FAIL_FILE);unlink(UI_FILE);vterm_screen_flush_damage(vs);leave();
 /* home and settings */
 bar();CK("Home in the bar goes home",page==PG_HOME);shot("home.png");NOINPUT("home sends nothing");
@@ -209,6 +209,25 @@ OPEN();{uint8_t*a=snap();SEND(V_FRAME,0,vepoch);vread();SEND(V_HIDE,0,vepoch);vr
 OPEN();SEND(V_FRAME,0,vepoch);vread();ui=0;pwr=0;bar();item(A_SET);OFF();offt-=1000;OFF();CK("power off ends the player",pwr==1&&ui==6&&vsock<0);munmap(sm,VFRAME*VSLOTS);close(ps);close(pm);ui=0;pwr=0;leave();setpage(PG_APP);
 /* close box, hide keyboard, menu while playing */
 OPEN();FILL(0,RED);SEND(V_FRAME,0,vepoch);vread();T[0].x=W-20;T[0].y=TOPY+20;tdown(&T[0]);tup(&T[0]);CK("X stops the video",GOT(V_STOP)&&!vshow);SEND(V_FRAME,0,vepoch);vread();tap('h');{char b[9];int n=read(pp[0],b,9);CK("typing still reaches the terminal",n==1&&b[0]=='h');}NOINPUT("and only that");SHUT();
+/* full screen: the picture turned for landscape over the whole screen; every touch is the player's; the corner mark leaves it */
+#define MSGS() do{gm=ge=gt=gs=0;ma=-1;sa=0;while(recv(ps,&x,sizeof x,MSG_DONTWAIT)==sizeof x){if(x.type==V_MODE){gm=1;ma=(int)x.a;}if(x.type==V_EPOCH)ge=1;if(x.type==V_TOGGLE)gt=1;if(x.type==V_SEEK){gs=1;sa=x.a;}}}while(0)
+#define TF(X,Y) do{T[0].x=(X);T[0].y=(Y);tdown(&T[0]);tup(&T[0]);}while(0)
+#define PIX(X,Y) (((uint32_t*)(fb+(size_t)(Y)*ST))[X]&0xffffff)
+{int gm,ge,gt,gs,ma;uint32_t sa;OPEN();FILL(0,RED);SEND(V_FRAME,0,vepoch);vread();CK("picture showing",vshow);MSGS();
+ TF(30,TOPY+20);MSGS();CK("the corner mark goes full screen",vfull&&gm&&ma==1&&ge);
+ CK("full screen starts black, keyboard gone",PIX(540,KBY+40)==0&&PIX(540,1000)==0);
+ FILL(1,GRN);SEND(V_FRAME,1,vepoch-1);vread();CK("full screen: a frame from before refused",PIX(540,1000)==0);
+ SEND(V_FRAME,1,vepoch);vread();CK("full screen: the frame fills 1080 x 1920",PIX(540,(H-VHF)/2)==GRN&&PIX(540,(H-VHF)/2+VHF-1)==GRN&&PIX(5,1000)==GRN&&PIX(W-1,1500)==GRN);
+ CK("black bars above and below",PIX(540,(H-VHF)/2-1)==0&&PIX(540,H-1)==0&&PIX(300,10)==0);shot("fullscreen.png");
+ status(1);{int bl=1;for(int y=0;y<TOPY-6;y+=3)for(int q=0;q<W;q+=7)if(PIX(q,y))bl=0;CK("full screen: the status bar stays black",bl);}
+ tap('h');MSGS();CK("full screen: a key tap goes to the player",gt);NOINPUT("full screen: keys never type");
+ T[0].x=500;T[0].y=600;tdown(&T[0]);T[0].y=900;tmove(&T[0]);tup(&T[0]);MSGS();CK("full screen: drag down the phone seeks forward",gs&&sa==1000+300/12&&vfull);
+ tnew();CK("full screen: no text banner over the picture",PIX(300,10)==0);bannert=0;
+ TF(W-40,(H-VHF)/2-30);MSGS();CK("the corner mark leaves full screen",!vfull&&gm&&ma==0&&ge);CK("keyboard is back",PIX(540,KBY+40)!=0);
+ SEND(V_FRAME,1,vepoch);vread();CK("normal picture again",HASPIX(GRN)&&vshow);
+ TF(30,TOPY+20);MSGS();CK("full screen again",vfull);setpage(PG_HOME);MSGS();CK("home leaves full screen",!vfull&&gm&&ma==0);setpage(PG_APP);MSGS();
+ SEND(V_FRAME,1,vepoch);vread();TF(30,TOPY+20);MSGS();CK("and again",vfull);SEND(V_HIDE,0,vepoch);vread();MSGS();CK("video end leaves full screen",!vfull&&!vshow&&gm&&ma==0);CK("terminal back after the end",PIX(540,KBY+40)!=0);
+ SEND(V_FRAME,1,vepoch);vread();TF(30,TOPY+20);MSGS();CK("full once more",vfull);SHUT();CK("player gone: full screen ends, terminal back",!vfull&&!vshow&&PIX(540,KBY+40)!=0);}
 /* the launched program gets exactly descriptors 0 to 4 */
 {unlink("./fds2");vstart();CK("player started",vsock>=0&&vpid>0);for(int k=0;k<100;k++){struct stat q;usleep(50000);if(!stat("./fds2",&q)&&q.st_size>0)break;}usleep(300000);char b[99]="";rdstr("./fds2",b,99);printf("   open descriptors: [%s]\n",b);CK("player gets only descriptors 0-4",!strcmp(b,"0 1 2 3 4 "));pid_t w=vpid;vend();CK("player is gone after stop",kill(w,0)&&vpid==0);}
 /* random hostile messages and touches: a locked screen must never change */

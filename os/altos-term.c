@@ -174,11 +174,11 @@ static int special(uint32_t c, int x, int y, int r, int g, int b) {
 }
 static int x0(void) { return (W - COLS * CW) / 2; }
 /* ---- video: the player never touches the screen; frames are drawn here and only when vmay() ---- */
-static int vsock = -1, vshow, vrate, vhot; static pid_t vpid; static uint8_t *vmem; static uint32_t vepoch; static long vsec;
+static int vsock = -1, vshow, vrate, vhot, vfull; /* vfull: the picture fills the screen, turned for landscape */ static pid_t vpid; static uint8_t *vmem; static uint32_t vepoch; static long vsec;
 static int pshow; /* a photo from Texts covers the app page; see "photos" below */
 static int vmay(void) { return vsock >= 0 && ui == 0 && on && page == PG_APP && !cs && !pshow; }
 static void cell(int row, int col) {
-  if (pshow) return; /* under the photo */
+  if (pshow || vfull) return; /* under the photo or the full-screen picture */
   if (vshow && TOPY + row * CH < TOPY + VH) return; /* under the picture */
   if (ui || page != PG_APP || cs) return; /* nothing from the terminal may show on the lock screen, home, settings or a call */
   VTermScreenCell c; VTermPos p = {row, col};
@@ -334,7 +334,7 @@ static int ischar(struct key *k) { return k->c > K_PAD; }
 static int repeats(struct key *k) { return k->c == K_BS || k->c == K_DEL || (k->c >= K_UP && k->c <= K_RT); }
 static int nrow(void) { return kbmode ? 6 : 5; }
 static int first(void) { return !kbmode && !extras; } /* the phone extra row is row 0 */
-static int rh(int r) { return kbmode ? 130 : r ? 150 : 96; }
+static int rh(int r) { return kbmode ? 143 : r ? 165 : 106; }
 static int kbh(void) { int h = kbmode ? 0 : 30; for (int r = first(); r < nrow(); r++) h += rh(r); return h; }
 static int rowy(int r) { int y = KBY; for (int i = first(); i < r; i++) y += rh(i); return y; }
 static int lyr(void) { return kbmode ? (sym ? 1 : 0) : 2 + (sym > 2 ? 0 : sym); }
@@ -388,7 +388,7 @@ static void drawrow(int r, int x0_, int x1_) {
   for (int i = 0; i < n; i++) { int a = W * acc / tot; acc += K(r, i)->w; int b = W * acc / tot; if (b > x0_ && a < x1_) drawkey(K(r, i), a, y, b - a, rh(r), 0); }
 }
 static void drawkb(void) {
-  gen++; dirty = 1; if (hidden || ui || page != PG_APP || cs || pshow) return;
+  gen++; dirty = 1; if (hidden || ui || page != PG_APP || cs || pshow || vfull) return;
   rect(0, KBY, W, H - KBY, KBG(!kbmode));
   for (int r = first(); r < nrow(); r++) drawrow(r, 0, W);
 }
@@ -402,7 +402,7 @@ static void kbarea(int x0_, int x1_, int y0, int y1) {
 }
 /* The enlarged key is drawn above the key, over the row above or the bottom of the terminal. */
 static void popup(struct touch *t, int c) {
-  if (ui || page != PG_APP || cs || pshow) return;
+  if (ui || page != PG_APP || cs || pshow || vfull) return;
   if (c >= 'a' && c <= 'z' && shift) c -= 32;
   int kh = rh(rowat(t->ky)), w = kbmode ? 124 : t->kw + 36, h = kbmode ? kh - 4 : kh + 10, x = t->kx + t->kw / 2 - w / 2, y = t->ky - h;
   if (x < 0) x = 0; if (x + w > W) x = W - w;
@@ -411,7 +411,7 @@ static void popup(struct touch *t, int c) {
   t->big = 1; t->px = x; t->py = y; t->pw = w; dirty = 1;
 }
 static void unpop(struct touch *t) {
-  if (t->gen != gen || !t->k || hidden || ui || page != PG_APP || cs || pshow) { t->big = 0; return; }
+  if (t->gen != gen || !t->k || hidden || ui || page != PG_APP || cs || pshow || vfull) { t->big = 0; return; }
   drawkey(t->k, t->kx, t->ky, t->kw, rh(rowat(t->ky)), 0); dirty = 1;
   if (!t->big) return;
   t->big = 0; kbarea(t->px, t->px + t->pw, t->py, t->ky);
@@ -449,6 +449,7 @@ static void status(int force) {
   if (ncpu < 0) { ncpu = 0; for (int i = 0; i < 64 && ncpu < 24; i++) { snprintf(p, 80, "/sys/class/thermal/thermal_zone%d/type", i); if (rdstr(p, t, 40) > 0 && !strncmp(t, "cpu", 3) && strstr(t, "-usr")) cpuz[ncpu++] = i; } }
   int hot = -1; for (int i = 0; i < ncpu; i++) { snprintf(p, 80, "/sys/class/thermal/thermal_zone%d/temp", cpuz[i]); int q = rdint(p, -1) / 1000; if (q > hot) hot = q; }
   vheat(hot);
+  if (vfull) { rect(0, 0, W, TOPY - 6, 0, 0, 0); dirty = 1; return; } /* full-screen picture: the bar stays black */
   int cap = rdint("/sys/class/power_supply/battery/capacity", -1), bt = rdint("/sys/class/power_supply/battery/temp", -10000) / 10;
   rdstr("/sys/class/power_supply/battery/status", bs, 24); rdstr("/sys/class/net/wlan0/operstate", w, 16);
   int chg = !strcmp(bs, "Charging") || !strcmp(bs, "Full"), wifi = !strcmp(w, "up");
@@ -582,18 +583,29 @@ static void pnotify(void) { /* bounded: one read of events, then at most one loa
   if (hit) pload();
   if (uhit) uload(1);
 }
+static void corners(int x, int y, int s, int in, int r, int g, int b) { /* four corner marks in an s x s box: out = full screen, in = leave it */
+  int a = s / 3, t = 5;
+  for (int i = 0; i < 4; i++) { int cx = i & 1 ? x + s : x, cy = i & 2 ? y + s : y, dx = i & 1 ? -1 : 1, dy = i & 2 ? -1 : 1;
+    if (in) { cx += dx * a; cy += dy * a; dx = -dx; dy = -dy; }
+    rect(dx > 0 ? cx : cx - a, dy > 0 ? cy : cy - t, a, t, r, g, b); rect(dx > 0 ? cx : cx - t, dy > 0 ? cy : cy - a, t, a, r, g, b); }
+}
+/* the leave-full-screen mark: the phone's top right corner, the viewer's top left, in the black bar */
+static void vexiticon(void) { int y = (H - VHF) / 2 - 60; if (y < 0) y = 0; rect(W - 110, y, 110, 60, 0, 0, 0); corners(W - 82, y + 8, 44, 1, 200, 196, 186); }
 static void vsend(uint32_t type, uint32_t a) { struct vmsg m = {VMAGIC, type, a, vepoch}; if (vsock >= 0) send(vsock, &m, sizeof m, MSG_DONTWAIT | MSG_NOSIGNAL); }
-static void vredraw(void) { if (ui || !on || page != PG_APP || cs || pshow) return; rect(0, TOPY - 6, W, VH + 12, 20, 20, 19); status(1); VTermRect r = {0, ROWS, 0, COLS}; vterm_screen_flush_damage(vs); damage(r, 0); }
-static void vhide(void) { if (vshow) { vshow = 0; vredraw(); } }
+static void vredraw(void) { if (ui || !on || page != PG_APP || cs || pshow || vfull) return; rect(0, TOPY - 6, W, VH + 12, 20, 20, 19); status(1); VTermRect r = {0, ROWS, 0, COLS}; vterm_screen_flush_damage(vs); damage(r, 0); }
 static void vdrain(void) { char b[64]; for (int i = 0; i < 256 && vsock >= 0 && recv(vsock, b, sizeof b, MSG_DONTWAIT | MSG_TRUNC) > 0; i++); }
+static int vnormal(void) { /* leave full screen; 1 if it was on. The caller redraws. Old frames carry an old epoch. */
+  if (!vfull) return 0; vfull = 0; if (vsock >= 0) { vepoch++; vsend(V_MODE, 0); } return 1; }
+static void vhide(void) { if (vnormal()) { vshow = 0; vdrain(); if (!ui && on && !cs && page == PG_APP) redraw(); vallow(); return; } if (vshow) { vshow = 0; vredraw(); } }
 /* Called whenever the picture must vanish (lock, screen off, power off). Old frames carry an old epoch and are dropped. */
-static void vblock(void) { pdrop(); if (vsock < 0) return; vshow = 0; vepoch++; vsend(V_PAUSE, 0); vdrain(); }
+static void vblock(void) { pdrop(); if (vsock < 0) { vfull = 0; return; } vnormal(); vshow = 0; vepoch++; vsend(V_PAUSE, 0); vdrain(); }
 static void vallow(void) { if (vmay()) vsend(V_EPOCH, 0); }
 static void vend(void) {
   if (vsock < 0) return;
-  vsend(V_STOP, 0); close(vsock); vsock = -1; vepoch++; if (vmem) munmap(vmem, VFRAME * VSLOTS); vmem = 0;
+  int wf = vnormal(); vsend(V_STOP, 0); close(vsock); vsock = -1; vepoch++; if (vmem) munmap(vmem, VFRAME * VSLOTS); vmem = 0;
   if (vpid > 0) { kill(-vpid, SIGTERM); for (int i = 0; i < 10 && waitpid(vpid, 0, WNOHANG) == 0; i++) usleep(20000); if (waitpid(vpid, 0, WNOHANG) == 0) { kill(-vpid, SIGKILL); waitpid(vpid, 0, 0); } }
   vpid = 0; vhide(); if (!ui && page == PG_HOME) drawitem(A_TUBE, 0);
+  if (wf && !ui && on && !cs && page == PG_APP) redraw();
 }
 /* Make the channel. Returns the player's two descriptors; both sides are close-on-exec and the memory cannot be resized. */
 static int vopen(int *psock, int *pmem) {
@@ -615,8 +627,18 @@ static void vstart(void) {
 }
 static void vframe(uint32_t slot) {
   const uint32_t *f = (const uint32_t *)(vmem + VFRAME * slot); uint32_t al = v.transp.length ? 255u << v.transp.offset : 0;
+  if (vfull) { int y0 = (H - VHF) / 2; if (y0 < 0) y0 = 0; /* the player turned it; black bars above and below */
+    for (int y = 0; y < VHF && y0 + y < H; y++) { uint32_t *d = (uint32_t *)(fb + (size_t)(y0 + y) * ST); const uint32_t *q = f + (size_t)y * VW; for (int x = 0; x < VW && x < W; x++) d[x] = (q[x] & 0xffffff) | al; }
+    vexiticon(); dirty = 1; return; }
   for (int y = 0; y < VH; y++) { uint32_t *d = (uint32_t *)(fb + (size_t)(TOPY + y) * ST); const uint32_t *q = f + (size_t)y * VW; for (int x = 0; x < VW && x < W; x++) d[x] = (q[x] & 0xffffff) | al; }
-  rect(W - 84, TOPY, 84, 60, 20, 20, 19); text("X", W - 52, TOPY + 10, 240, 238, 230); dirty = 1;
+  rect(W - 84, TOPY, 84, 60, 20, 20, 19); text("X", W - 52, TOPY + 10, 240, 238, 230);
+  rect(0, TOPY, 84, 60, 20, 20, 19); corners(24, TOPY + 12, 36, 0, 240, 238, 230); dirty = 1; /* full screen */
+}
+static void vsetfull(int f) { /* full screen: the picture turned clockwise over the whole screen (hold the phone with its top to the left) */
+  if (f == vfull || vsock < 0 || !vshow || ui || cs || !on || page != PG_APP || pshow) return;
+  if (f) { vfull = 1; vepoch++; vsend(V_MODE, 1); vdrain(); dropt(); rect(0, 0, W, H, 0, 0, 0); vexiticon(); dirty = 1; }
+  else { vnormal(); vdrain(); redraw(); }
+  vallow();
 }
 static void vread(void) { /* bounded work per call; any message that is not exactly right ends the player */
   struct vmsg m; int drawn = 0;
@@ -899,7 +921,7 @@ static int talerted; static char tkey[CT_KEY]; /* talerted: the newest store lin
 static const char *tsender(void) { /* the newest unread text's sender, by name when it is a contact; 0 for a group */
   if (!tkey[0] || !strcmp(tkey, "-")) return 0; const char *n = cname(tkey); return n ? n : tkey; }
 static void banner(void) {
-  if (ui || cs || !on) return;
+  if (ui || cs || !on || vfull) return;
   char b[96]; const char *w = tsender(); snprintf(b, sizeof b, "New text from %s", w ? w : "a group");
   rect(0, 0, W, TOPY - 6, 58, 44, 92); utext("\xe2\x9c\x89", 36, 29, 32, 240, 238, 230, 58, 44, 92, 0);
   utext(b, 72, 29, 30, 245, 243, 238, 58, 44, 92, 1); utext("Open", W - 24, 29, 30, ACR2, ACG2, ACB2, 58, 44, 92, 2); dirty = 1;
@@ -945,6 +967,7 @@ static void callup(struct touch *t) { /* a released tap on the call screen */
 static void redraw(void) {
   if (ui) { if (ui != 6) drawpin(); return; }
   if (cs) { drawcall(1); return; }
+  if (page == PG_APP && vfull) { rect(0, 0, W, H, 0, 0, 0); vexiticon(); dirty = 1; return; } /* the next frame fills it */
   if (page == PG_HOME) wmake(); bgfill(0, 0, W, H); status(1);
   if (page == PG_APP && pshow) pdraw();
   else if (page == PG_APP) { VTermRect all = {0, ROWS, 0, COLS}; vterm_screen_flush_damage(vs); damage(all, 0); drawkb(); }
@@ -1034,6 +1057,7 @@ static void tdown(struct touch *t) {
   if (ui) { t->down = 1; t->k = 0; t->text = t->moved = t->big = 0; t->done = 1; pintap(t->x, t->y); return; }
   for (int i = 0; i < 10; i++) if (T[i].down && &T[i] != t) commit(&T[i]);
   t->down = 1; t->text = t->moved = t->done = t->big = 0; t->k = 0; t->sp = t->x; t->t = now();
+  if (vfull && page == PG_APP) { t->k = 0; t->text = 2; t->sp = t->y; return; } /* full-screen picture: every touch is the player's */
   if (t->y < TOPY) { t->done = 1; if (bannert && on) opentexts(); else if (page != PG_HOME && t->x < 300) setpage(PG_HOME); else if (page == PG_APP && hidden) relayout(0); return; } /* the bar */
   if (page != PG_APP) { pgdown(t); return; }
   if (pshow) { t->k = 0; t->text = 5; t->done = 1; return; } /* on the photo: nothing reaches the terminal */
@@ -1046,7 +1070,7 @@ static void tdown(struct touch *t) {
 static void tmove(struct touch *t) {
   if (t->text == 4 || t->text == 5) return;
   if (t->text == 3) { pgmove(t); return; }
-  if (t->text == 2) { if (abs(t->x - t->sp) > 60) t->moved = 1; return; }
+  if (t->text == 2) { if (abs((vfull ? t->y : t->x) - t->sp) > 60) t->moved = 1; return; } /* full screen: along the turned picture */
   if (t->text) { /* drag on the text = scroll wheel */
     int d = (t->y - t->sp) / (CH * 2); if (abs(t->y - t->sp) > 24) t->moved = 1;
     if (d) { t->moved = 1; t->sp += d * CH * 2; int r = (t->y - TOPY) / CH, c = t->x / CW; vterm_mouse_move(vt, r < 0 ? 0 : r < ROWS ? r : ROWS - 1, c < COLS ? c : COLS - 1, 0);
@@ -1075,7 +1099,10 @@ static void tup(struct touch *t) {
   if (t->text == 4) { callup(t); t->down = t->text = 0; t->k = 0; return; }
   if (t->text == 5) { if (pshow && !ui && on && !cs && page == PG_APP) phclose(); t->down = t->text = 0; t->k = 0; return; }
   if (t->text == 3) { pgup(t); t->down = t->text = 0; t->k = 0; return; }
-  if (t->text == 2) { if (vshow && !ui && on) { if (t->moved) vsend(V_SEEK, 1000 + (t->x - t->sp) / 12); else if (t->x > W - 84 && t->y < TOPY + 60) { vsend(V_STOP, 0); vhide(); } else vsend(V_TOGGLE, 0); } t->down = t->text = 0; t->k = 0; return; }
+  if (t->text == 2) {
+    if (vfull && !ui && on) { if (t->moved) vsend(V_SEEK, 1000 + (t->y - t->sp) / 12); else if (t->x > W - 160 && t->y < (H - VHF) / 2 + 80) vsetfull(0); else vsend(V_TOGGLE, 0); }
+    else if (vshow && !ui && on) { if (t->moved) vsend(V_SEEK, 1000 + (t->x - t->sp) / 12); else if (t->x > W - 84 && t->y < TOPY + 60) { vsend(V_STOP, 0); vhide(); } else if (t->x < 84 && t->y < TOPY + 60) vsetfull(1); else vsend(V_TOGGLE, 0); }
+    t->down = t->text = 0; t->k = 0; return; }
   if (t->text && !t->moved && !t->done && !hidden && on && !ui && wanttaps()) sendtap(t);
   else if (t->text && !t->moved && hidden) relayout(0);
   else if (t->k) { if (t->done) unpop(t); else commit(t); }
