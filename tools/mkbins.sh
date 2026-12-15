@@ -14,7 +14,11 @@ $CC -O2 -Wall -Wextra -o build/bin/altos-jail os/altos-jail.c
 for p in altos-sms altos-texts altos-mms; do $CC -O2 -Wall -Wno-unused-function -Ios/sms -o build/bin/$p os/sms/$p.c; done # libc only
 $CC -O2 -static -Wall -o build/bin/altos-photo os/photo/altos-photo.c # static: it runs in an empty chroot (/opt/altos-photo)
 $CC -O2 -Wall -o build/bin/altos-mdata os/mobile-data/mdata.c # libc only; /usr/sbin/altos-mdata
-$CC -O2 -Wall -Wno-misleading-indentation -o build/bin/altos-phoned os/calls/altos-phoned.c # libc only; /usr/sbin/altos-phoned
+# altos-phoned is built with gcc in the aarch64 build root (qemu), as before: the clang build segfaulted on every start on the
+# phone (2026-12-14, cause not found), while the gcc build runs. libc only; /usr/sbin/altos-phoned
+G=$(ls -d build/cc.* 2>/dev/null | head -n 1); [ -n "$G" ] && [ -x $G/usr/bin/gcc ] || { echo "missing build/cc.* (gcc build root) for altos-phoned"; exit 1; }
+mkdir -p $G/ph; cp os/calls/altos-phoned.c $G/ph/; chroot $G $E sh -c 'cd /ph && gcc -O2 -Wall -Wno-misleading-indentation -o altos-phoned altos-phoned.c'
+cp $G/ph/altos-phoned build/bin/altos-phoned
 $CC -O2 -Wall -o build/bin/altos-ring os/calls/altos-ring.c -lasound -lm # /opt/altos-audio/altos-ring, started by altos-ring-run
 file build/bin/* 2>/dev/null || true
 for b in altos-term altos-jail altos-sms altos-texts altos-mms altos-mdata; do cp build/bin/$b $S/tmp/; chroot $S $E sh -c "ldd /tmp/$b | grep -c 'not found' | sed 's/^/$b missing libraries: /'" || true; done

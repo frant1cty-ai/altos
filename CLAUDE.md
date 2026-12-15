@@ -74,7 +74,7 @@ Written and tested here, NOT installed on the phone yet (2026-12-15), branch `qo
   `altos-ring LEVEL once` is the text chime.
 - New lock screen (clock, date, new texts and missed calls by name) and wallpapers (Plain, Dusk default, Aurora, Night, Photo via
   `os/altos-wallpaper`), behind home and the lock screen only.
-  Build `tools/mkbins.sh` (now also altos-phoned and altos-ring; adds alsa-lib-dev to the sysroot), install `tools/install-qol.sh`, reboot.
+  Build `tools/mkbins.sh` (now also altos-phoned and altos-ring; adds alsa-lib-dev to the sysroot; altos-phoned is built with gcc in `build/cc.*` because the clang build segfaulted on the phone), install `tools/install-qol.sh`, reboot.
   Tests: altos-term 473 checks, `os/tests/altos-texts-drive.sh` 72, `os/calls/test_phoned.py` 36, `os/sms/test_mms.py` all pass.
   Not tried on the phone yet: the chime and buzz (`altos-ring ... once`), the wake on a text, and the photo wallpaper's speed.
 
