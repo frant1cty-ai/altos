@@ -77,7 +77,11 @@ int main(int c, char **v) {
     uint64_t f = mpv_render_context_update(r); int play = 0; mpv_get_property(m, "idle-active", MPV_FORMAT_FLAG, &play); play = !play; int vid = 0; mpv_get_property(m, "vo-configured", MPV_FORMAT_FLAG, &vid); play = play && vid;
     if ((f & MPV_RENDER_UPDATE_FRAME) || (redraw && play)) {
       int s = -1, skip = 1, sz[2] = {VW, full ? VHF : VH}; size_t st = VW * 4; for (int i = 0; i < VSLOTS; i++) if (slotfree[i]) { s = i; break; }
-      int show = s >= 0 && !blocked && play;
+      /* right way round for the mode: the turn filter takes a moment to come and go, and frames from the other mode are not sent */
+      int64_t pw = 0, ph = 0, ow = 0, oh = 0, turned = 0; mpv_get_property(m, "video-params/w", MPV_FORMAT_INT64, &pw); mpv_get_property(m, "video-params/h", MPV_FORMAT_INT64, &ph);
+      mpv_get_property(m, "video-out-params/w", MPV_FORMAT_INT64, &ow); mpv_get_property(m, "video-out-params/h", MPV_FORMAT_INT64, &oh);
+      int known = pw > 0 && ph > 0 && ow > 0 && oh > 0 && pw != ph; if (known) turned = ow == ph && oh == pw;
+      int show = s >= 0 && !blocked && play && (!known || turned == full);
       mpv_render_param q[] = {{MPV_RENDER_PARAM_SW_SIZE, sz}, {MPV_RENDER_PARAM_SW_FORMAT, (void *)"rgb0"}, {MPV_RENDER_PARAM_SW_STRIDE, &st}, {MPV_RENDER_PARAM_SW_POINTER, mem + VFRAME * (s < 0 ? 0 : s)}, {show ? MPV_RENDER_PARAM_INVALID : MPV_RENDER_PARAM_SKIP_RENDERING, &skip}, {0, 0}};
       mpv_render_context_render(r, q); mpv_render_context_report_swap(r); if (show) { redraw = 0; slotfree[s] = 0; tell(V_FRAME, s); }
     }
