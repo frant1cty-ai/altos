@@ -143,11 +143,10 @@ static const unsigned char *logosz(int h, int *w) {
 static int logow(int h) { int w; logosz(h, &w); return w; }
 static int logotint(int x, int y, int h, int tr, int tg, int tb);
 static int logo(int x, int y, int h) { return logotint(x, y, h, -1, 0, 0); }
-static int logotint(int x, int y, int h, int tr, int tg, int tb) { /* tr >= 0: the shape in one colour (the white of the tile icons) */
+static int logotint(int x, int y, int h, int tr, int tg, int tb) { /* tr >= 0: the drawing in one colour (the white of the tile icons), its sketched strokes kept */
   int w; const unsigned char *q = logosz(h, &w); if (!q) return 0;
   for (int j = 0; j < h; j++) { int Y = y + j; if (Y < 0 || Y >= H) continue; uint32_t *p = (uint32_t *)(fb + (size_t)Y * ST);
-    int l0 = w, l1 = -1; if (tr >= 0) for (int i = 0; i < w; i++) if (q[((size_t)j * w + i) * 4 + 3] >= 96) { if (l0 == w) l0 = i; l1 = i; } /* one colour: solid between the row's edges */
-    for (int i = 0; i < w; i++) { const unsigned char *c = q + ((size_t)j * w + i) * 4; int X = x + i, a = i >= l0 && i <= l1 ? 255 : c[3]; if (!a || X < 0 || X >= W) continue;
+    for (int i = 0; i < w; i++) { const unsigned char *c = q + ((size_t)j * w + i) * 4; int X = x + i, a = c[3]; if (!a || X < 0 || X >= W) continue;
       uint32_t d = p[X]; int dr = d >> v.red.offset & 255, dg = d >> v.green.offset & 255, db = d >> v.blue.offset & 255;
       if (tr >= 0) p[X] = px(dr + (tr - dr) * a / 255, dg + (tg - dg) * a / 255, db + (tb - db) * a / 255);
       else p[X] = px(c[0] + dr * (255 - a) / 255, c[1] + dg * (255 - a) / 255, c[2] + db * (255 - a) / 255); } }

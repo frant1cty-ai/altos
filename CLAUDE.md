@@ -89,7 +89,7 @@ Installed 2026-12-14 and confirmed by the user on the real screen, branch `boot-
   and the hand-over to altos-term work on the phone. Backups: altos-term.good (12-hour build), .good-clock; altos-ui.good.
 
 Written and tested here, NOT installed on the phone yet (2026-12-15), branch `cheat-tile`:
-- The home screen's Wi-Fi tile is now a Cheat sheet tile whose icon is the AltOS logo in solid white like the other icons (Wi-Fi stays in Settings). Tapping it
+- The home screen's Wi-Fi tile is now a Cheat sheet tile whose icon is the AltOS logo drawn in white like the other icons (its sketched strokes kept) (Wi-Fi stays in Settings). Tapping it
   shows `CHEATSHEET.md`, installed as `/usr/share/altos/cheatsheet.md`, on a read-only page inside altos-term (no tmux
   window): drag to scroll, "< Home" to leave; never drawn or scrolled while locked. Build `tools/mkbins.sh`, install
   `tools/install-cheat.sh` (altos-term + the file; old altos-term.good moves to .good-12h), reboot.
