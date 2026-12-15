@@ -114,9 +114,12 @@ static void audio_on(void) {
 }
 static void audio_off(void) { if (audio <= 0) return; kill(audio, SIGTERM); for (int i = 0; i < 50 && waitpid(audio, 0, WNOHANG) == 0; i++) usleep(100000); if (waitpid(audio, 0, WNOHANG) == 0) { kill(audio, SIGKILL); waitpid(audio, 0, 0); } audio = 0; muted = 0; }
 static void stopkid(pid_t *k) { if (*k <= 0) return; kill(*k, SIGTERM); for (int i = 0; i < 30 && waitpid(*k, 0, WNOHANG) == 0; i++) usleep(100000); if (waitpid(*k, 0, WNOHANG) == 0) { kill(*k, SIGKILL); waitpid(*k, 0, 0); } *k = 0; }
-static void ring_on(void) { /* at the volume level the user set with the volume buttons (ui.conf, 5th field) */
-  if (ringer > 0) return; int lv = 6; char b[64]; int d = open(UI_FILE, O_RDONLY | O_CLOEXEC);
-  if (d >= 0) { int n = read(d, b, 63); close(d); if (n > 0) { b[n] = 0; int x[5]; if (sscanf(b, "%d %d %d %d %d", x, x + 1, x + 2, x + 3, x + 4) == 5 && x[4] >= 0 && x[4] <= 15) lv = x[4]; } }
+static void ring_on(void) { /* at the volume level the user set with the volume buttons (ui.conf, 5th field), and by the
+  sound mode (7th field): 0 ring, 1 vibrate (level 0 only buzzes), 2 silent (no ringer at all; the screen still shows the call) */
+  if (ringer > 0) return; int lv = 6, mode = 0; char b[64]; int d = open(UI_FILE, O_RDONLY | O_CLOEXEC);
+  if (d >= 0) { int n = read(d, b, 63); close(d); if (n > 0) { b[n] = 0; int x[7]; int k = sscanf(b, "%d %d %d %d %d %d %d", x, x + 1, x + 2, x + 3, x + 4, x + 5, x + 6);
+    if (k >= 5 && x[4] >= 0 && x[4] <= 15) lv = x[4]; if (k == 7 && x[6] >= 0 && x[6] <= 2) mode = x[6]; } }
+  if (mode == 2) return; if (mode == 1) lv = 0;
   char l[8]; snprintf(l, 8, "%d", lv); pid_t p = fork(); if (p < 0) return;
   if (!p) { for (int i = 3; i < 256; i++) close(i); execl(RING_CMD, "altos-ring", l, (char *)0); _exit(127); }
   ringer = p;

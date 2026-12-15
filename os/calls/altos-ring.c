@@ -1,4 +1,4 @@
-/* altos-ring LEVEL : ring for an incoming call until SIGTERM. A two-note chime through the speaker on the second playback
+/* altos-ring LEVEL [once] : ring for an incoming call until SIGTERM; "once": one short chime and buzz for a new text. A two-note chime through the speaker on the second playback
    stream (hw:0,1, "MultiMedia2", so it never clashes with YouTube on hw:0,0) at the user's volume level 0..15, plus the
    vibration motor (qti-haptics). Level 0 only vibrates. Started and stopped by altos-phoned. */
 #define _GNU_SOURCE
@@ -31,10 +31,11 @@ static double tone(int k) {
 }
 int main(int c, char **v) {
   int level = c > 1 ? atoi(v[1]) : 6; if (level < 0) level = 0; if (level > 15) level = 15;
+  int once = c > 2 && !strcmp(v[2], "once"); long done = 0; /* once: about 1.7 s, the two notes and one short buzz */
   signal(SIGTERM, stop); signal(SIGINT, stop); signal(SIGHUP, stop);
   double gain = level ? 0.55 * pow(10, (level - 15) * 3 / 20.0) : 0; /* 3 dB a step, like the YouTube volume */
   int hd = haptics(), hid = -1;
-  if (hd >= 0) { struct ff_effect e; memset(&e, 0, sizeof e); e.type = FF_CONSTANT; e.id = -1; e.u.constant.level = 0x5fff; e.replay.length = 700; if (!ioctl(hd, EVIOCSFF, &e)) hid = e.id; }
+  if (hd >= 0) { struct ff_effect e; memset(&e, 0, sizeof e); e.type = FF_CONSTANT; e.id = -1; e.u.constant.level = 0x5fff; e.replay.length = once ? 250 : 700; if (!ioctl(hd, EVIOCSFF, &e)) hid = e.id; }
   snd_pcm_t *p = 0; static int16_t buf[48000 * 2]; snd_pcm_uframes_t per = 1024, bsz;
   if (gain > 0) {
     if (snd_pcm_open(&p, "hw:0,1", SND_PCM_STREAM_PLAYBACK, 0) < 0 || snd_pcm_set_params(p, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, RATE, 1, 500000) < 0) { if (p) snd_pcm_close(p); p = 0; fprintf(stderr, "altos-ring: no speaker, vibrating only\n"); }
@@ -43,14 +44,15 @@ int main(int c, char **v) {
   }
   int k = 0;
   while (!quit) {
-    if (k == 0 && hid >= 0) buzz(hd, hid, 1);
+    if (once && done >= RATE * 17 / 10) break;
+    if (k == 0 && hid >= 0 && !(once && done)) buzz(hd, hid, 1);
     if (p) {
       for (snd_pcm_uframes_t i = 0; i < per; i++) { int16_t s = (int16_t)(32767 * gain * tone((k + i) % CYCLE)); buf[2 * i] = buf[2 * i + 1] = s; }
       snd_pcm_sframes_t w = snd_pcm_writei(p, buf, per); if (w < 0 && snd_pcm_recover(p, w, 1) < 0) { snd_pcm_close(p); p = 0; }
-      k = (k + per) % CYCLE;
-    } else { usleep(100000); k = (k + RATE / 10) % CYCLE; if (k < RATE / 10) k = 0; }
+      k = (k + per) % CYCLE; done += per;
+    } else { usleep(100000); k = (k + RATE / 10) % CYCLE; if (k < RATE / 10) k = 0; done += RATE / 10; }
   }
-  if (p) { snd_pcm_drop(p); snd_pcm_close(p); }
+  if (p) { if (once && !quit) snd_pcm_drain(p); else snd_pcm_drop(p); snd_pcm_close(p); } /* a chime plays to its end */
   if (hid >= 0) { buzz(hd, hid, 0); ioctl(hd, EVIOCRMFF, hid); }
   return 0;
 }

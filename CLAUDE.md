@@ -65,10 +65,23 @@ Written and tested here, NOT installed on the phone yet (2026-12-03):
 The phone has its own repository in `/root/altos` (last commit `bcea5b2`, plus uncommitted texts work). Bringing its history
 into this repository was started and cancelled by the user: don't redo it unless asked.
 
-Open, offered but not started: speakerphone (needs Android's ACDB echo-cancel calibration), contacts, in-call keypad and call
+Written and tested here, NOT installed on the phone yet (2026-12-15), branch `qol`:
+- Contacts (`os/contacts.h`, `/var/lib/altos/contacts`): Contacts screen in Texts (add, edit, delete, text, call), names in
+  Texts, on the call screen, in recent calls and the dialer; To in a new text takes a name; `altos-texts contacts` from a shell.
+- Text alerts: `altos-texts --unread` writes `/run/altos-unread` (no message text); altos-sms/altos-mms trigger it; altos-term
+  shows a bar line, a Texts badge and the lock screen count, and chimes/buzzes/wakes by the sound mode.
+- Sound mode in Settings (Ring / Vibrate / Silent, ui.conf 7th field), honoured by altos-phoned's ringer and the text alerts;
+  `altos-ring LEVEL once` is the text chime.
+- New lock screen (clock, date, new texts and missed calls by name) and wallpapers (Plain, Dusk default, Aurora, Night, Photo via
+  `os/altos-wallpaper`), behind home and the lock screen only.
+  Build `tools/mkbins.sh` (now also altos-phoned and altos-ring; adds alsa-lib-dev to the sysroot), install `tools/install-qol.sh`, reboot.
+  Tests: altos-term 473 checks, `os/tests/altos-texts-drive.sh` 72, `os/calls/test_phoned.py` 36, `os/sms/test_mms.py` all pass.
+  Not tried on the phone yet: the chime and buzz (`altos-ring ... once`), the wake on a text, and the photo wallpaper's speed.
+
+Open, offered but not started: speakerphone (needs Android's ACDB echo-cancel calibration), in-call keypad and call
 volume, VoLTE (needs `imsdatadaemon` / an IMS data connection; Telus may not allow the model), emergency calling (plan given,
 not approved), Spotify (written, not yet installed: see below),
-Texts unread count on its tile, an on-screen Wi-Fi picker, removing Android's 7 leftover folders (`/apex /app-staging
+an on-screen Wi-Fi picker, removing Android's 7 leftover folders (`/apex /app-staging
 /bootchart /local /misc /preloads /unencrypted`), an off-PC copy of `backup/`, long-run heat and battery checks.
 
 ## How-to
@@ -92,7 +105,7 @@ Texts unread count on its tile, an on-screen Wi-Fi picker, removing Android's 7 
   `sh tools/spotify-login.sh` (twice on first start). Needs Premium. `tools/install.sh` installs Spotify and texts/MMS
   over USB (no reboot); run it only with the user's yes.
 - Tests: `unshare -r --map-auto sh tools/uitest.sh build/cc.A6Txtb`, then `sh tools/runui.sh build/ui.log 900`
-  (414 checks plus touch fuzzing); `python3 os/calls/test_phoned.py DIR` (simulated modem, 33 checks); the jail probe
+  (473 checks plus touch fuzzing); `python3 os/calls/test_phoned.py DIR` (simulated modem, 36 checks); the jail probe
   `os/tests/jailprobe.c` runs on the phone. Prove each lock rule by breaking a copy on purpose and seeing a test fail.
 - Sound (`/opt/altos-audio/step 1|2|route`): pause `pd-mapper` while loading `q6_pdr` and `q6_notifier`, or the audio
   drivers never see "Q6 is Up". The ALSA tools in `/opt/altos-audio/root` need `ALSA_CONFIG_DIR` and `ALSA_CONFIG_PATH`.

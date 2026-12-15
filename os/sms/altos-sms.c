@@ -28,6 +28,9 @@ extern char **environ;
 #ifndef MMSCMD
 #define MMSCMD "/usr/sbin/altos-mms"
 #endif
+#ifndef UNREADCMD
+#define UNREADCMD "/usr/bin/altos-texts"
+#endif
 #define WHOLEN 200
 static const uint16_t gsm[128]={'@',0xA3,'$',0xA5,0xE8,0xE9,0xF9,0xEC,0xF2,0xC7,'\n',0xD8,0xF8,'\r',0xC5,0xE5,
  0x394,'_',0x3A6,0x393,0x39B,0x3A9,0x3A0,0x3A8,0x3A3,0x398,0x39E,0,0xC6,0xE6,0xDF,0xC9,
@@ -166,6 +169,13 @@ static int list(int want,FILE *o){ FILE *f=fopen(STORE "/messages","r"); if(!f){
     if(a[i].mms[0]){ char p[200],l[600]; snprintf(p,sizeof p,STORE "/mms/%s/meta",a[i].mms); FILE *f=fopen(p,"re"); if(f){ while(fgets(l,sizeof l,f)){ char file[80],type[64]; if(sscanf(l,"part %79s %63s",file,type)==2&&strcmp(type,"application/smil")&&mmsname(a[i].mms)&&strspn(file,"0123456789abcdefghijklmnopqrstuvwxyz.")==strlen(file)) fprintf(o,"  file: " STORE "/mms/%s/%s\n",a[i].mms,file); } fclose(f); } } }
   if(!k) fputs("no messages\n",o);
   if(bad) fprintf(o,"(%d stored entries are not readable texts)\n",bad); return 0; }
+// a text arrived and is saved: altos-texts refreshes the unread summary that altos-term turns into an alert.
+// 0 when it did; otherwise the caller falls back to a note in tmux. Waits for it (it only reads the store).
+__attribute__((unused)) static int tell(void){ posix_spawn_file_actions_t fa; pid_t p; int st=1; char *a[]={UNREADCMD,"--unread","new",0};
+  if(access(UNREADCMD,X_OK)) return -1; posix_spawn_file_actions_init(&fa); posix_spawn_file_actions_addopen(&fa,0,"/dev/null",O_RDONLY,0);
+  posix_spawn_file_actions_addopen(&fa,1,"/dev/null",O_WRONLY,0); posix_spawn_file_actions_adddup2(&fa,1,2);
+  int bad=posix_spawn(&p,UNREADCMD,&fa,0,a,environ); posix_spawn_file_actions_destroy(&fa); if(bad) return -1;
+  while(waitpid(p,&st,0)<0&&errno==EINTR); return WIFEXITED(st)&&!WEXITSTATUS(st)?0:-1; }
 #ifndef TEST
 struct sq { uint16_t fam; uint32_t node, port; };
 static int s; static struct sq to; static uint16_t txn; static uint8_t rx[8192]; static int rn; static volatile sig_atomic_t quit_;
@@ -194,7 +204,7 @@ static int event(void){ int n; uint8_t *d=get(0x11,&n);
   printf("saved a message, format %d, %d bytes, ims %d\n",fmt,len,ims);
   if(!noack){ uint8_t a[6]; memcpy(a,tid,4); a[4]=1; a[5]=1; tlv(1,a,6); if(i) tlv(0x12,&ims,1); if(post(0x0037)) puts("acknowledge failed"); }
   struct msg x; int ok=fmt==6&&!decode(pdu,len,&x);
-  if(ok&&x.push){ note("New picture message. Downloading it over mobile data"); fetch(); } else if(fmt!=6||ok) note("New text message. Type: sms");
+  if(ok&&x.push){ note("New picture message. Downloading it over mobile data"); fetch(); tell(); } else if((fmt!=6||ok)&&tell()) note("New text message. Type: sms");
   return 0; }
 static int listen_(void){ uint8_t one=1; tlv(0x10,&one,1); if(post(1)||reply(1,10000)){ puts("could not turn on reports"); return 1; }
   uint8_t want=1; (void)want; puts("listening"); time_t last=time(0); int miss=0; struct timespec a; clock_gettime(CLOCK_MONOTONIC,&a); last=a.tv_sec;

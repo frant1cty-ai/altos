@@ -24,7 +24,7 @@ with an Alpine 3.24 (musl, busybox init) userland. There is no Android running.
 3. Shutdown: init runs `altos-down`, which stops every program, then makes / read-only. init runs its shutdown action
    BEFORE killing processes, so `altos-down` must do it. The CPU governor is set to `schedutil` in `altos-rc`.
 4. `altos-ui` runs `altos-term` (screen, home screen, settings, keyboards), which runs tmux session `main` with `altos-session`
-   (Claude) in window 0. Home tiles open tmux windows: Texts (`texts`), YouTube (`youtube`), Spotify (`spotify`), Terminal (`shell`), Wi-Fi (`wifi`).
+   (Claude) in window 0. Home tiles open tmux windows: Texts (`texts`; the dialer's Contacts button opens it on its Contacts screen), YouTube (`youtube`), Spotify (`spotify`), Terminal (`shell`), Wi-Fi (`wifi`).
 
 | File on the phone | Source | Purpose |
 |---|---|---|
@@ -32,6 +32,9 @@ with an Alpine 3.24 (musl, busybox init) userland. There is no Android running.
 | `/usr/bin/altos-video`, `/usr/sbin/altos-jail`, `/opt/altos-video` | `os/altos-video`, `os/altos-jail.c`, `os/altos-play.c` | YouTube: youtube-tui and libmpv run jailed as uid 5001 in `/opt/altos-video`; frames go to altos-term over a socket and sealed shared memory (`os/altos-video.h`). Plays through the speaker; the jail holds only the playback and control devices and its syscall filter refuses every mixer write |
 | `/opt/altos-photo/altos-photo` | `os/photo/altos-photo.c` (stb_image) | Photo viewer: tapping "tap to view" under a picture message in Texts runs this static decoder jailed as uid 5003 in the otherwise empty `/opt/altos-photo` (`altos-jail 5003 /opt/altos-photo /altos-photo 1080 2026`). Texts writes the result to `/run/altos-photo.new` (root, 0600) and renames it to `/run/altos-photo`; altos-term (inotify) checks owner, mode and size, reads it once, deletes it and shows it full screen until a tap, Home, the lock, screen off, a call or video. Never shown while locked |
 | `/usr/bin/altos-spotify`, `/opt/altos-spotify` | `os/spotify/`, `tools/mkspotify.sh` | Spotify: ncspot (built with ALSA output only) runs jailed as uid 5002 in `/opt/altos-spotify`, in tmux window `spotify`, keyboard only. altos-term uses its socket (`/opt/altos-spotify/run/altos-music/ncspot/ncspot.sock`, owner checked) only to pause it for calls and YouTube, resume after a call, and set its volume |
+| `/var/lib/altos/contacts` | `os/contacts.h` (shared parser) | Contacts: one `NUMBER<TAB>NAME` per line, root 0600. Written only by `altos-texts` (Contacts screen, or `altos-texts contacts [add NUMBER NAME \| del NUMBER]` from a shell). Read by altos-term (names on the call screen, recent calls, dialer, text alerts, lock screen) and Texts. Names are cleaned on every read (no control, bidi or invisible characters, 40 characters). Matching uses the last 10 digits |
+| `/run/altos-unread` | `os/sms/altos-texts.c` (`--unread`) | Text alerts: `U UNREAD NEWEST KEY NEW`, root 0600, never any message text. `altos-sms` and `altos-mms` run `altos-texts --unread new` after saving a message; Texts rewrites it while open; altos-term (inotify on /run) turns NEW 1 with a newer message into a bar line (unlocked only), a Texts tile badge, the count and sender name on the lock screen, and by the sound mode a chime, a buzz or nothing |
+| `/usr/bin/altos-wallpaper`, `/var/lib/altos/wallpaper` | `os/altos-wallpaper` | `altos-wallpaper PICTURE` decodes a picture in the photo jail into the "Photo" wallpaper (AP01, root 0600); altos-term scales it to fill the screen and darkens it. `altos-wallpaper off` moves it aside |
 | `/usr/sbin/altos-audio-up`, `/opt/altos-audio/step` | `os/altos-audio-up`, `os/altos-audio-step` | Speaker at startup: 28 vendor audio modules, audio processor (ADSP), routing |
 | `/usr/bin/altos-session`, `altos-ui` | `os/` | Gets online, runs `claude`, restarts it |
 | `/usr/sbin/altos-rc`, `altos-usb` | `os/` | System start, USB network and SSH (USB only, key only) |
@@ -63,7 +66,13 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
   Do not make it one tap, and do not call `reboot(2)` directly from the terminal program. Home and Settings must stay
   unreachable while locked.
 - Plugged in is detected from the battery status: `usb/online` stays 0 on a PC port.
-- `/var/lib/altos/ui.conf` holds `brightness sleep keyboard extra-row volume` (keyboard 0 phone, 1 terminal; volume 0-15).
+- `/var/lib/altos/ui.conf` holds `brightness sleep keyboard extra-row volume wallpaper sound` (keyboard 0 phone, 1 terminal; volume 0-15;
+  wallpaper 0 Plain, 1 Dusk (default), 2 Aurora, 3 Night, 4 Photo; sound 0 Ring, 1 Vibrate, 2 Silent). altos-phoned reads volume and sound:
+  Vibrate rings at level 0 (buzz only), Silent starts no ringer (the call screen still shows).
+- Lock screen (ui 1): wallpaper, clock, date, then "N new texts · NAME" and "N missed calls" (who, never what), then the PIN pad.
+  The wallpaper is drawn only behind home and the lock screen (`bgon()`), never behind the terminal, settings, a PIN change or a call.
+- Text alerts: Ring = chime + buzz (`altos-ring-run LEVEL once`), Vibrate = buzz, Silent = nothing; Ring and Vibrate turn the screen on
+  for about 12 s (locked if a PIN is set). No sound or wake during a call. Tapping the bar line opens Texts; it is never shown while locked.
 - The accent colour is purple (#9370DB, the ACR/ACG/ACB macros in altos-term.c); warnings are red. Temperatures come from the `cpu*-usr` thermal zones.
 - Test build flags: see `tools/uitest.sh`. Do not name a test variable `fails`: the program has one, and C merges them.
 

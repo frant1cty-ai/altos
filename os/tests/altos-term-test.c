@@ -13,6 +13,12 @@ static int napp; static char lastapp[256];
 static unsigned muid;
 #define MUSIC_SOCK "./music.sock"
 #define MUSIC_UID muid
+static int nalert, alevel, ncont;
+#define ALERT(l) (nalert++, alevel = (l))
+#define OPEN_CONTACTS() (ncont++)
+#define CONTACTS_FILE "./contacts"
+#define WALL_FILE "./wallpaper"
+#define UNREAD_INIT() ((void)0)
 #define main altos_main
 #include "altos-term.c"
 #undef main
@@ -59,7 +65,7 @@ tap(K_HIDE);printf("hidden rows %d\n",ROWS);shot("hidden.png");T[0].x=500;T[0].y
 #define CK(n,c) do{int o_=!!(c);printf("%s %s\n",o_?"ok  ":"FAIL",n);if(!o_)tfail++;}while(0)
 #define NOINPUT(n) do{char b_[99];CK(n,read(pp[0],b_,99)<=0);}while(0)
 /* phone-style keyboard */
-{int gl=1;const uint32_t need[]={0x21e7,0x21ea,0x232b,0x2190,0x2191,0x2192,0x2193,0x20ac,0xa3,0x2022,0x203a,0x273b,0x2709,0x25b6,0x2699,0x260e};for(unsigned i=0;i<sizeof need/sizeof*need;i++){FT_UInt g;pick(need[i],&g);if(!g||g==FT_Get_Char_Index(face[0],0xFFFD)){printf("   missing glyph %x\n",need[i]);gl=0;}}CK("every symbol on the keys and tiles has a glyph",gl);}
+{int gl=1;const uint32_t need[]={0x21e7,0x21ea,0x232b,0x2190,0x2191,0x2192,0x2193,0x20ac,0xa3,0x2022,0x203a,0x273b,0x2709,0x25b6,0x2699,0x260e,0x2637,0xb7};for(unsigned i=0;i<sizeof need/sizeof*need;i++){FT_UInt g;pick(need[i],&g);if(!g||g==FT_Get_Char_Index(face[0],0xFFFD)){printf("   missing glyph %x\n",need[i]);gl=0;}}CK("every symbol on the keys and tiles has a glyph",gl);}
 tap(K_KBD);CK("Phone key switches to the phone keyboard",kbmode==0&&KBY==H-(96+4*150+30)&&ROWS==(KBY-TOPY)/CH);shot("phone.png");
 tap('h');tap('i');expect("phone typing","hi");
 dn(0,'q');T[0].t-=2000;ttick();tup(&T[0]);expect("holding a letter types the letter, never a symbol","q");
@@ -76,7 +82,7 @@ for(int e=1;e>=0;e--){extras=e;relayout(0);for(int r=0;r<ROWS;r++){char l[120];s
  int bad=0;for(int l=0;l<3;l++){sym=l;drawkb();uint8_t*a=snap();for(int r=first();r<nrow();r++){int tot,n=rowlen(r,&tot);for(int i=0;i<n;i++){struct key*k=K(r,i);if(!ischar(k)||k->c==' ')continue;tap(k->c);uint8_t*b=snap();if(memcmp(a,b,(size_t)ST*H)){if(!bad++){size_t o=0;while(a[o]==b[o])o++;printf("   first mark: layer %d key %x at x %zu y %zu\n",l,k->c,o%ST/4,o/ST);shot("mark.png");}}free(b);}}free(a);}
  char sb[4096];while(read(pp[0],sb,4096)>0);sym=0;drawkb();CK(e?"popups leave no marks (extra row on)":"popups leave no marks over the terminal (extra row off)",!bad);}
 CK("extra row off gives the terminal more rows",ROWS==(H-(4*150+30)-TOPY)/CH);extras=1;relayout(0);
-tap(K_KBD);CK("Term key switches back to the terminal keyboard",kbmode==1&&KBY==H-780);{char b[40];rdstr(UI_FILE,b,40);CK("keyboard choice is saved",!strcmp(b,"200 2 1 1 6"));}
+tap(K_KBD);CK("Term key switches back to the terminal keyboard",kbmode==1&&KBY==H-780);{char b[40];rdstr(UI_FILE,b,40);CK("keyboard choice is saved",!strcmp(b,"200 2 1 1 6 1 0"));}
 unlink(PIN_FILE);unlink(FAIL_FILE);unlink(UI_FILE);vterm_screen_flush_damage(vs);leave();
 /* home and settings */
 bar();CK("Home in the bar goes home",page==PG_HOME);shot("home.png");NOINPUT("home sends nothing");
@@ -368,5 +374,63 @@ SW("\033[?1000l\033[?1006l");TX(300,400);NOINPUT("no click if the program did no
    if(i%400==0){PWRITE(100,100,PURPLE,0600,"AP01");while(read(pp[0],b_,99)>0);pload();} if(i%3000==0&&!ui)lock(); if(i%3001==0)setpower(1); if(ui&&(pshow||PHAS(PURPLE)))over++; if(pshow&&read(pp[0],b_,99)>0)esc++;}
   CK("20,000 random touches with photos: never a photo over the lock screen",!over);CK("and nothing typed while a photo showed",!esc);}
  unlink(PIN_FILE);fails=0;until=0;ui=0;leave();pdrop();close(pino);pino=-1;unlink("./" PHOTO_NAME);setpage(PG_HOME);}
+/* ---- contacts, text alerts, sound mode, wallpaper, the new lock screen ---- */
+{FILE*cf=fopen(CONTACTS_FILE,"w");fputs("+12505550123\tAlice Example\n6045550188\tBob \xe2\x80\xae\x07 Evil\n123\t\n+1604555019x\tBad number\n7785550100\t\xe2\x80\x8b\n",cf);fclose(cf);
+ CK("contacts: found by the last 10 digits",cname("2505550123")&&!strcmp(cname("2505550123"),"Alice Example"));CK("and with +1 in front",cname("+12505550123")!=0);
+ CK("bidi and control characters never reach a name",cname("6045550188")&&!strcmp(cname("6045550188"),"Bob Evil"));CK("bad lines are skipped",nct==2&&!cname("7785550100"));
+ CK("an unknown number has no name",!cname("6045550000"));
+ {char o[CT_NAME];ct_clean("  a\tb  c ",o);CK("names: spaces folded and trimmed",!strcmp(o,"a b c"));ct_clean("\xc0\xaf" "x\xe2\x81\xa6y",o);CK("overlong UTF-8 and isolates dropped",!strcmp(o,"xy"));
+  char big[300];memset(big,'z',299);big[299]=0;ct_clean(big,o);CK("names stop at 40 characters",strlen(o)==40);
+  memset(big,0,300);for(int i=0;i<100;i++)memcpy(big+3*i,"\xe6\x97\xa5",3);ct_clean(big,o);CK("long wide names stay whole characters",strlen(o)<CT_NAME&&strlen(o)%3==0);}
+ {char n_[CT_NUM];CK("numbers may be written with separators",ct_number("(604) 555-0199",n_)&&!strcmp(n_,"6045550199"));CK("letters are not a number",!ct_number("604x",n_));CK("+ only in front",!ct_number("1+2",n_));CK("no digits is not a number",!ct_number("+",n_)&&!ct_number("",n_));}
+ {struct contact c2[2];strcpy(c2[0].num,"+12505550123");strcpy(c2[0].name,"Zed");strcpy(c2[1].num,"5550100");strcpy(c2[1].name,"Al");CK("saving writes them",!ct_save(c2,2));struct stat st_;stat(CONTACTS_FILE,&st_);CK("root-only file",(st_.st_mode&0777)==0600);
+  CK("and they read back sorted, changes seen at once",cname("5550100")&&!strcmp(cname("5550100"),"Al")&&ct_load(c2,2)==2&&!strcmp(c2[0].name,"Al"));}
+ cf=fopen(CONTACTS_FILE,"w");fputs("+12505550123\tAlice Example\n",cf);fclose(cf);
+ /* the phone page: a Contacts button; names in the dialer */
+ setpage(PG_PHONE);item(P_CONT);CK("the dialer's Contacts button opens contacts",ncont==1&&page==PG_APP);setpage(PG_PHONE);
+ strcpy(dnum,"2505550123");drawnumber();shot("dial-name.png");dnum[0]=0;
+ {int ok=1;for(int i=0;i<P_N;i++){int x,y,w,h;if(box(PG_PHONE,i,&x,&y,&w,&h)&&itemat(x+w/2,y+h/2)!=i)ok=0;}CK("every phone page item is where it is drawn",ok);}
+ /* a call from a contact */
+ npc=1;pc[0]=(struct pcall){1,2,2,-1,"+12505550123"};cs=1;drawcall(1);shot("call-name.png");npc=0;cs=0;setpage(PG_HOME);
+ /* text alerts */
+#define UWRITE(s_,m_) do{FILE*f_=fopen("./u.tmp","w");fputs(s_,f_);fclose(f_);chmod("./u.tmp",m_);rename("./u.tmp","./" UNREAD_NAME);}while(0)
+ tunread=0;talerted=0;nalert=0;sound=0;vol=7;UWRITE("U 1 10 2505550123 0\n",0600);uload(1);CK("a summary without the new flag (start up) never alerts",tunread==1&&!nalert&&!bannert);
+ UWRITE("U 2 12 2505550123 1\n",0600);uload(1);CK("a new text: chime at the volume level",nalert==1&&alevel==7&&tunread==2);CK("and a line in the bar",bannert>0);shot("home-alert.png");
+ UWRITE("U 2 12 2505550123 1\n",0600);uload(1);CK("the same summary again: no second alert",nalert==1);
+ UWRITE("U 1 12 2505550123 0\n",0600);uload(1);CK("read in Texts: the count goes down, no alert",tunread==1&&nalert==1);
+ bantick();bannert=now()-1;bantick();CK("the bar line goes after a while",!bannert);
+ UWRITE("U 5 20 2505550123 1\n",0644);uload(1);CK("a summary others could write is ignored",tunread==1&&nalert==1);
+ symlink("./x.unread","./" UNREAD_NAME ".l");{FILE*f_=fopen("./x.unread","w");fputs("U 5 20 2505550123 1\n",f_);fclose(f_);chmod("./x.unread",0600);}rename("./" UNREAD_NAME ".l","./" UNREAD_NAME);uload(1);CK("a symlinked summary is ignored",tunread==1);unlink("./x.unread");
+ UWRITE("U 2 21 25a$(reboot) 1\n",0600);uload(1);CK("a sender that is not digits becomes no sender",tunread==2&&!strcmp(tkey,"-")&&!tsender());
+ UWRITE("U 3 22 garbage",0600);uload(1);CK("garbage is ignored",tunread==2);
+ sound=1;UWRITE("U 3 23 2505550123 1\n",0600);uload(1);CK("vibrate: a buzz only",nalert==3&&alevel==0);
+ sound=2;UWRITE("U 4 24 2505550123 1\n",0600);uload(1);CK("silent: no sound at all",nalert==3&&tunread==4);
+ setpower(0);UWRITE("U 5 25 2505550123 1\n",0600);uload(1);CK("silent: the screen stays off",!on);
+ sound=0;UWRITE("U 6 26 2505550123 1\n",0600);uload(1);CK("ring: the screen comes on for a text",on&&nalert==4);setpower(0);
+ /* with a PIN: the lock screen shows who, not what */
+ strcpy(pin,"24681357");pinl=8;storepin();wipe();lock();sound=1;pmissed=2;UWRITE("U 7 27 2505550123 1\n",0600);uload(1);CK("locked and off: the buzz wakes it to the lock screen",on&&ui==1&&nalert==5);
+ CK("no bar line over the lock screen",!bannert);{int oo=opened;bannert=now()+5000;TX(600,20);CK("and the bar does nothing while locked",page==PG_HOME&&ui==1&&opened==oo);bannert=0;}
+ wall=0;wmade=-1;drawpin();shot("lock-plain.png");wall=1;wmade=-1;drawpin();shot("lock-dusk.png");wall=2;wmade=-1;drawpin();shot("lock-aurora.png");wall=3;wmade=-1;drawpin();shot("lock-night.png");
+ {uint32_t q=((uint32_t*)(fb+(size_t)700*ST))[30]&0xffffff;CK("the wallpaper is behind the lock screen",q!=(px(20,20,19)&0xffffff));}
+ PT(0);msg[0]=0;drawpin();shot("lock-typing.png");wipe();UNLOCK();CK("unlocks as before",ui==0);
+ /* in a call nothing alerts or wakes */
+ cs=2;npc=1;pc[0]=(struct pcall){1,3,1,5,"+12505550123"};UWRITE("U 8 28 2505550123 1\n",0600);uload(1);CK("during a call: no alert, only the count",nalert==5&&tunread==8&&!bannert);npc=0;cs=0;redraw();
+ /* unlocked on an app: the bar line opens Texts */
+ setpage(PG_APP);sound=0;UWRITE("U 9 29 2505550123 1\n",0600);uload(1);CK("unlocked: a bar line",bannert>0);{int oo=opened;TX(700,20);CK("tapping it opens Texts",opened==oo+1&&!bannert);}
+ /* through inotify, as on the phone */
+ pino=inotify_init1(IN_NONBLOCK|IN_CLOEXEC);inotify_add_watch(pino,".",IN_MOVED_TO|IN_ONLYDIR);UWRITE("U 10 30 2505550123 1\n",0600);{struct pollfd q={pino,POLLIN,0};poll(&q,1,1000);}pnotify();CK("a summary renamed into the folder is seen by itself",tunread==10&&nalert==7);close(pino);pino=-1;
+ {int na=nalert;UWRITE("U 11 31 2505550123 0\n",0600);uload(1);UWRITE("U 11 31 2505550123 1\n",0600);uload(1);CK("Texts (open) wrote the new count first: still exactly one alert",nalert==na+1&&tunread==11);
+  UWRITE("U 12 31 2505550123 1\n",0600);uload(1);CK("no newer message, no alert",nalert==na+1);uload(0);CK("start up never alerts",nalert==na+1);bannert=0;}
+ /* sound mode setting */
+ setpage(PG_SET);sound=0;item(S_SOUND);CK("Sound: ring to vibrate",sound==1);item(S_SOUND);CK("vibrate to silent",sound==2);{char b[64];rdstr(UI_FILE,b,64);CK("saved for the ringer",!strcmp(b+strlen(b)-2," 2"));}item(S_SOUND);CK("silent back to ring",sound==0);
+ /* wallpaper setting: Photo is offered only when there is one */
+ unlink(WALL_FILE);wall=3;item(S_WALL);CK("no photo: Night goes to Plain",wall==0);item(S_WALL);CK("Plain to Dusk",wall==1);shot("settings.png");
+ {FILE*f_=fopen(WALL_FILE,"wb");uint32_t h3_[3]={0,200,100};memcpy(h3_,"AP01",4);fwrite(h3_,12,1,f_);for(int k_=0;k_<200*100;k_++){uint8_t q_[4]={250,200,50,0};fwrite(q_,4,1,f_);}fclose(f_);chmod(WALL_FILE,0644);}
+ wall=3;item(S_WALL);CK("with a photo: Night goes to Photo",wall==WALLS);setpage(PG_HOME);CK("a photo others could write is not used",!wok);
+ chmod(WALL_FILE,0600);wmade=-1;redraw();{uint32_t q=((uint32_t*)(fb+(size_t)(H/2)*ST))[W/2]&0xffffff;CK("the photo, darkened and filling the screen, behind the home screen",wok&&q==(px(150,120,30)&0xffffff)&&(((uint32_t*)(fb+(size_t)(H-1)*ST))[0]&0xffffff)==(px(150,120,30)&0xffffff));}shot("home-photo.png");
+ wall=2;wmade=-1;tunread=3;bannert=0;redraw();shot("home-aurora.png");
+ {uint32_t q=((uint32_t*)(fb+(size_t)1860*ST))[20]&0xffffff;CK("home: wallpaper between the tiles",q!=(px(20,20,19)&0xffffff));}
+ setpage(PG_APP);CK("never behind the terminal",!bgon());setpage(PG_SET);CK("nor settings",!bgon());pinscreen(3);CK("nor a PIN change",!bgon());leave();setpage(PG_HOME);cs=1;CK("nor a call",!bgon());cs=0;CK("home: yes",bgon());
+ unlink(PIN_FILE);fails=0;until=0;ui=0;leave();unlink(WALL_FILE);unlink("./" UNREAD_NAME);wall=0;wmade=-1;sound=0;tunread=0;pmissed=0;bannert=0;setpage(PG_HOME);}
 int fl=open(TAP_FILE,O_RDWR|O_CREAT,0600);flock(fl,LOCK_EX);SW("\033[?1000h\033[?1006h");srand(1);strcpy(pin,"90817263");pinl=8;storepin();wipe();int esc=0,was=0;for(int i=0;i<FUZZ;i++){struct touch*t=&T[rand()%4];t->x=rand()%W;t->y=rand()%H;if(!t->down)tdown(t);else if(rand()%2)tmove(t);else tup(t);if(i%997==0)setpower(1);if(i%5000==0&&!ui)lock();if(was==1&&ui!=1)esc++;was=ui;if(!haspin())esc++;if(pwr>1)pwr=1;if(ui==6){ui=1;drawpin();}if(i%7==0){t->t-=500;ttick();}char b[4096];while(read(pp[0],b,4096)>0);}
 vend();CK("random touches never escaped the lock",!esc);kill(mp,SIGKILL);waitpid(mp,0,0);unlink(MUSIC_SOCK);unlink(PIN_FILE);printf("fuzz done, failed checks=%d\n",tfail);return tfail!=0;}

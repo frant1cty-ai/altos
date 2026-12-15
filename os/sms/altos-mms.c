@@ -138,7 +138,7 @@ static int get(struct pend *e){ printf("%ld downloading %s\n",(long)time(0),e->t
   long t=m.date>1000000000L&&labs(m.date-time(0))<366L*86400?m.date:time(0); char name[40];
   if(store(1,t,who,from,m.to,m.nto,m.subject,e->txid,text,k,nk,name)){ free(d); state(e->txid,"fail could not save it on the phone"); return 1; }
   free(d); char st[100]; snprintf(st,sizeof st,"done %s",name); state(e->txid,st); printf("saved %s: %d attachment%s, %d bytes of text\n",name,nk,nk==1?"":"s",tb.n);
-  char *a[]={"/usr/bin/tmux","display-message","-d","8000","New picture message. Open Texts to see it",0}; if(!access(a[0],X_OK)) run(a,1);
+  char *a[]={"/usr/bin/tmux","display-message","-d","8000","New picture message. Open Texts to see it",0}; if(tell()&&!access(a[0],X_OK)) run(a,1);
   ack(e->txid,name); return 0; }
 static char gu[64][MMS_TXID]; static int ngu; // given up on in this run: tried again only at the next start
 static int fetch(void){ mkdir(STORE,0700); mkdir(MD,0700); int lk=open(MD "/.lock",O_RDWR|O_CREAT|O_CLOEXEC,0600); if(lk<0||flock(lk,LOCK_EX)) return 1;

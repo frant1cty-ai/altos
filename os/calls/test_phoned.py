@@ -139,6 +139,14 @@ ind([(3, 3, 2, 3)], [(3, b'6045550001')]); serve(0.5)
 ind([]); state['calls'] = []; serve(1.5)
 ck(open(D + '/missed').read().strip() == '1', 'answered call is not missed (only the unanswered waiting call is)')
 
+# the sound mode from Settings (ui.conf, 7th field): vibrate rings at level 0 (only buzzes), silent does not ring at all
+for mode, want, what in ((1, 'ring 0', 'vibrate: the ringer only buzzes'), (2, None, 'silent: no ringer at all'), (0, 'ring 9', 'ring: back to the saved level')):
+    open(D + '/ui.conf', 'w').write('200 2 0 1 9 1 %d\n' % mode); open(D + '/ring.log', 'w').close()
+    ind([(5, 2, 2, 3)], [(5, b'6045550003')]); state['calls'] = [(5, 2, 2, 3)]; serve(0.8); rl = open(D + '/ring.log').read()
+    ck(rl.startswith(want + '\n') if want else 'ring' not in rl, what)
+    ind([]); state['calls'] = []; serve(1)
+open(D + '/ui.conf', 'w').write('200 2 0 1 9\n')
+
 # hostile modem data: truncated and oversized TLVs, garbage indications
 rnd = random.Random(3); m.settimeout(10)
 ST = [0, 1, 4, 5, 7, 8, 9, 10, 11, 200]

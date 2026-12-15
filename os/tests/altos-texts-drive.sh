@@ -1,8 +1,8 @@
-# t-texts: altos-texts.c built with -DSTORE='"st"' -DSMSCMD="\"$S/fakesms\"" -DTAPFILE='"tap"' -DJAIL='"./fakejail"' -DPHOTO_DIR='"."'; root/ui/altos-photo: os/photo/altos-photo.c
+# t-texts: altos-texts.c built with -DSTORE='"st"' -DSMSCMD="\"$S/fakesms\"" -DTAPFILE='"tap"' -DJAIL='"./fakejail"' -DPHOTO_DIR='"."' -DCONTACTS_FILE='"ct"' -DPHONECMD="\"$S/fakephone\""; root/ui/altos-photo: os/photo/altos-photo.c
 S=${S:?set S to a scratch folder holding root/ui/t-texts}; R=$S/root; cd $S; export LANG=C.UTF-8 HOME=/root; unset TMUX TMUX_PANE
 I="tmux -L tin -f $S/in.conf"; O="tmux -L tout -f $S/out.conf"; $I kill-server 2>/dev/null; $O kill-server 2>/dev/null; sleep .3
 printf 'set -g mouse on\nset -g status off\nset -g escape-time 10\nset -g default-terminal tmux-256color\nset -ga terminal-features ",tmux-256color:RGB"\n' > in.conf; printf 'set -g status off\nset -g escape-time 10\nset -ga terminal-features ",*:RGB"\n' > out.conf
-rm -rf st sent failnext tap; mkdir -m700 st; n=$(date +%s); hx(){ printf "$1" | od -An -tx1 | tr -d ' \n'; }
+rm -rf st sent failnext tap ct called altos-unread; mkdir -m700 st; printf '#!/bin/sh\necho "$1|$2" >> %s/called\n' "$S" > fakephone; chmod 755 fakephone; n=$(date +%s); hx(){ printf "$1" | od -An -tx1 | tr -d ' \n'; }
 out(){ echo "out $1 $2 $(hx "$3")" >> st/messages; }
 out $((n-90000)) +12505550123 'Are we still on for Saturday?'; out $((n-3000)) 2505550123 'Running ten minutes late, sorry about that. Save me a seat near the window if you can!'
 out $((n-2000)) +16045550188 'caf\303\251 \360\237\230\200 \346\227\245\346\234\254 ok'
@@ -27,7 +27,7 @@ tap 34 55 .1; has "sending shown" "Sending to"; tap 34 55 .1; tap 34 55 1.6; ck 
 touch failnext; ty 'keep me'; tap 35 55 1.6; has "failure shown" "roaming"; has "draft kept" "keep me"; shot failed
 tap 2 4; has "draft in list" "Draft: keep me"; rm failnext
 tap 2 55; has "new screen" "Phone number"; tap 35 55; ck "no number, no send" '[ $(grep -c "send|" sent) = 2 ]'
-ty '(604) 555-0199x'; has "number filtered" "6045550199"; $O send-keys Enter; sleep .2; ty 'first text'; shot new; tap 35 55 1.7; ck "new text sent" 'grep -q "send|6045550199|first text" sent'; has "moved to its thread" "first text"; no "left new screen" "New text"
+ty '(604) 555-0199'; has "number kept as typed" "(604) 555-0199"; $O send-keys Enter; sleep .2; ty 'first text'; shot new; tap 35 55 1.7; ck "new text sent" 'grep -q "send|6045550199|first text" sent'; has "moved to its thread" "first text"; no "left new screen" "New text"
 $O send-keys Escape; sleep .5; has "escape goes back" "Close"
 ck "marked read" 'grep -q "7838890001" st/read && [ $(stat -c %a st/read) = 600 ]'
 echo "in $n 040b917238880900f10000622110909201000ae8329bfd4697d9ec37" >> st/messages; sleep 1.5; P | sed -n 5,8p | grep -q 27838890001 && echo "ok   arrival moves thread to top by itself" || { echo FAIL arrival; f=1; }; shot unread
@@ -47,6 +47,23 @@ row=$(P | grep -n "Photo, 3 KB" | head -1 | cut -d: -f1); has "photo row offers 
 ck "the photo is decoded and handed over" '[ "$(head -c 4 altos-photo 2>/dev/null)" = AP01 ] && [ $(stat -c %a altos-photo) = 600 ] && [ $(stat -c %s altos-photo) = $((12+40*30*4)) ]'
 ck "no half-written file is left" '[ ! -e altos-photo.new ]'; mv altos-photo altos-photo.seen 2>/dev/null
 printf 'junk' > st/mms/6b1-ab-0/1.jpg; tap $row 8 1.5; has "a broken photo says so" "Could not open this photo"; ck "and hands nothing over" '[ ! -e altos-photo ] && [ ! -e altos-photo.new ]'; tap 2 4
+# contacts: from the shell, then on screen
+T=$S/root/ui/t-texts; $T contacts add +12505550123 Alice Example; ck "contacts add from the shell" 'grep -qF "+12505550123	Alice Example" ct && [ $(stat -c %a ct) = 600 ]'
+ck "a name of only invisible characters is refused" '! $T contacts add 6045550100 "$(printf "\342\200\256\007")" 2>/dev/null'; ck "a bad number is refused" '! $T contacts add 60x5550100 Bob 2>/dev/null'
+sleep 1.2; has "names replace numbers in the list" "Alice Example, 6045550188"; no "the number is not shown for a contact" "2505550123"; shot names
+tap 2 42; has "the Contacts screen" "Contacts"; has "the contact listed" "+12505550123"
+tap 2 55; has "adding a contact" "New contact"; ty 'Bob  Builder'; $O send-keys Enter; sleep .2; ty '(604) 555-0177'; $O send-keys Enter; sleep .5
+has "saved, shown with its number" "6045550177"; has "spaces folded in the name" "Bob Builder"; ck "in the file" 'grep -qF "6045550177	Bob Builder" ct'; shot person
+tap 11 45 1; ck "Call dials through the phone service" 'grep -qF "dial|6045550177" called'; has "says it is calling" "Calling 6045550177"
+tap 15 10; has "Edit opens the contact" "Edit contact"; tap 7 20; for i in 1 2 3 4 5 6 7; do $O send-keys BSpace; done; ty 'Robert'; tap 17 30 .6; ck "renamed, the number kept once" '[ $(grep -c 6045550177 ct) = 1 ] && grep -qF "6045550177	Bob Robert" ct'
+tap 11 10; has "Text opens the conversation by name" "Bob Robert"; tap 2 4; has "Back goes to the contact" "Delete"; no "it is not armed yet" "Tap again to delete"
+tap 15 45; has "Delete asks once more" "Tap again to delete"; tap 15 45 .6; ck "deleted" '! grep -q 6045550177 ct'; has "back on the list" "Alice Example"; no "gone from the list" "Bob Robert"
+tap 2 4; tap 2 55; ty 'ali'; has "typing a name offers the contact" "Alice Example"; tap 11 20; has "picked: the number is filled in" "+12505550123"; ty 'from a contact'; tap 35 55 1.7
+ck "sent to the contact's number" 'grep -qF "send|+12505550123|from a contact" sent'; has "the conversation is named" "Alice Example"
+tap 2 55; has "Info opens the contact" "Edit"; tap 2 4; tap 2 4
+# the unread summary for altos-term's alerts
+rm -f altos-unread; $T --unread new; ck "summary written, root only" '[ $(stat -c %a altos-unread) = 600 ] && grep -qE "^U [0-9]+ [0-9]+ [0-9-]+ 1$" altos-unread'
+ck "it holds no message text" '! grep -q hello altos-unread'; cat altos-unread
 # junk input
 i=0; while [ $i -lt 60 ]; do head -c 400 /dev/urandom | tr -d '\023\003\033' > junk; tmux -L tout load-buffer junk; $O paste-buffer -r; tap $((i%36+1)) $((i*7%47+13)) .02; i=$((i+1)); done; sleep 1
 ck "survives junk" '! grep -q exit err'

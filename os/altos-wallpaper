@@ -1,0 +1,15 @@
+#!/bin/sh
+# altos-wallpaper PICTURE : make a picture (JPEG, PNG, GIF or BMP) the "Photo" wallpaper, then pick Settings > Wallpaper > Photo.
+# altos-wallpaper off     : stop using it (the file is moved aside, not deleted).
+# The picture is decoded in the photo jail (altos-photo, uid 5003, sees only the picture on its input), so a bad file can do
+# no harm. altos-term fills the screen with it, darkened, behind the home and lock screens only.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin; F=/var/lib/altos/wallpaper; umask 077
+case "$1" in
+  off) [ -e $F ] && mv -f $F $F.old; echo "Wallpaper photo removed (kept as $F.old). Pick another in Settings > Wallpaper."; exit 0 ;;
+  ''|-*) sed -n 2,3p "$0" | cut -c3-; exit 2 ;;
+esac
+[ -f "$1" ] && [ -r "$1" ] || { echo "no such picture: $1"; exit 1; }
+mkdir -p /var/lib/altos; T=$F.new
+if ! timeout 30 altos-jail 5003 /opt/altos-photo /altos-photo 1080 2160 < "$1" > $T 2>/dev/null || [ "$(head -c 4 $T)" != AP01 ]; then
+  mv -f $T $T.bad 2>/dev/null; echo "Could not read that picture."; exit 1; fi
+chmod 600 $T && mv -f $T $F && echo "Done. Pick Settings > Wallpaper > Photo (if it already says Photo, tap it round once to reload)."
