@@ -161,7 +161,7 @@ static int list(int want,FILE *o){ FILE *f=fopen(STORE "/messages","r"); if(!f){
     if(dup){ free(copy); continue; } raw[n++]=copy; }
   fclose(f); int *first=calloc(n+1,sizeof *first),k=0; if(!first) return 1;
   for(int i=0;i<n;i++){ int seen=0; for(int j=0;j<i;j++) if(SAME(i,j)) seen=1; if(!seen) first[k++]=i; }
-  for(int x=k>want?k-want:0;x<k;x++){ int i=first[x]; time_t t=a[i].t; struct tm tm; char ts[32]=""; if(localtime_r(&t,&tm)) strftime(ts,sizeof ts,"%b %d %H:%M",&tm);
+  for(int x=k>want?k-want:0;x<k;x++){ int i=first[x]; time_t t=a[i].t; struct tm tm; char ts[32]=""; if(localtime_r(&t,&tm)){ char d[16]; int h=tm.tm_hour%12; strftime(d,sizeof d,"%b %d",&tm); snprintf(ts,sizeof ts,"%s %d:%02d %s",d,h?h:12,tm.tm_min%60,tm.tm_hour<12?"AM":"PM"); }
     if(a[i].push){ static char pw[WHOLEN],pt[1024]; if(pushview(a,n,i,pw,pt,sizeof pt)) continue; fprintf(o,"%s from %s\n  %s\n",ts,pw,pt); continue; }
     fprintf(o,"%s %s %s\n  ",ts,a[i].in?"from":"to",a[i].who);
     for(int q=1;q<=a[i].total;q++){ int hit=-1; if(a[i].total==1) hit=i; else for(int j=i;j<n;j++) if(SAME(i,j)&&a[j].seq==q){ hit=j; break; }

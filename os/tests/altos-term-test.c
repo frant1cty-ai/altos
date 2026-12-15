@@ -66,6 +66,10 @@ tap(K_HIDE);printf("hidden rows %d\n",ROWS);shot("hidden.png");T[0].x=500;T[0].y
 #define NOINPUT(n) do{char b_[99];CK(n,read(pp[0],b_,99)<=0);}while(0)
 /* phone-style keyboard */
 {int gl=1;const uint32_t need[]={0x21e7,0x21ea,0x232b,0x2190,0x2191,0x2192,0x2193,0x20ac,0xa3,0x2022,0x203a,0x273b,0x2709,0x25b6,0x2699,0x260e,0x2637,0xb7};for(unsigned i=0;i<sizeof need/sizeof*need;i++){FT_UInt g;pick(need[i],&g);if(!g||g==FT_Get_Char_Index(face[0],0xFFFD)){printf("   missing glyph %x\n",need[i]);gl=0;}}CK("every symbol on the keys and tiles has a glyph",gl);}
+{ struct tm c = {0}; char o[16]; c.tm_hour = 21; c.tm_min = 1; hm12(o, &c); CK("clock: 21:01 shows 9:01 PM", !strcmp(o, "9:01 PM"));
+  c.tm_hour = 0; c.tm_min = 5; hm12(o, &c); CK("clock: 00:05 shows 12:05 AM", !strcmp(o, "12:05 AM"));
+  c.tm_hour = 12; c.tm_min = 0; hm12(o, &c); CK("clock: noon shows 12:00 PM", !strcmp(o, "12:00 PM"));
+  c.tm_hour = 11; c.tm_min = 59; hm12(o, &c); CK("clock: 11:59 shows 11:59 AM", !strcmp(o, "11:59 AM")); }
 tap(K_KBD);CK("Phone key switches to the phone keyboard",kbmode==0&&KBY==H-(106+4*165+30)&&ROWS==(KBY-TOPY)/CH);shot("phone.png");
 tap('h');tap('i');expect("phone typing","hi");
 dn(0,'q');T[0].t-=2000;ttick();tup(&T[0]);expect("holding a letter types the letter, never a symbol","q");

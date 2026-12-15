@@ -69,6 +69,7 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
 - `/var/lib/altos/ui.conf` holds `brightness sleep keyboard extra-row volume wallpaper sound` (keyboard 0 phone, 1 terminal; volume 0-15;
   wallpaper 0 Plain, 1 Dusk (default), 2 Aurora, 3 Night, 4 Photo; sound 0 Ring, 1 Vibrate, 2 Silent). altos-phoned reads volume and sound:
   Vibrate rings at level 0 (buzz only), Silent starts no ringer (the call screen still shows).
+- Times are 12-hour everywhere ("9:01 PM": `hm12()` in altos-term, `when()` in Texts, the `sms` list).
 - Lock screen (ui 1): wallpaper, clock, date, then "N new texts · NAME" and "N missed calls" (who, never what), then the PIN pad.
   The wallpaper is drawn only behind home and the lock screen (`bgon()`), never behind the terminal, settings, a PIN change or a call.
 - Text alerts: Ring = chime + buzz (`altos-ring-run LEVEL once`), Vibrate = buzz, Silent = nothing; Ring and Vibrate turn the screen on

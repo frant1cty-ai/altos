@@ -128,7 +128,10 @@ static int puts_(int r,int c,int end,const char *s,int fg,int bold){ uint32_t u[
 static void button(int r,int c0,int c1,const char *s,int col,int fg,int bg,int act){ box(r,r+3,c0,c1,col,bg); puts_(r+1,c0+(c1-c0-(int)strlen(s))/2,c1,s,fg,1); zone(r,r+3,c0,c1,act,0); }
 // next line of wrapped text: returns its end; *nx is where the following line starts. Never 0 progress.
 static int wrap(const uint32_t *u,int n,int i,int w,int *nx){ int x=0,sp=-1; for(int j=i;j<n;j++){ if(u[j]=='\n'){ *nx=j+1; return j; } int k=width(u[j]); if(x+k>w&&j>i){ if(u[j]==' '){ *nx=j+1; return j; } if(sp>i){ *nx=sp+1; return sp; } *nx=j; return j; } x+=k; if(u[j]==' ') sp=j; } *nx=n; return n; }
-static void when(long t,char *o,int full){ time_t a=t,b=time(0); struct tm x,y; *o=0; if(!localtime_r(&a,&x)||!localtime_r(&b,&y)) return; int today=x.tm_year==y.tm_year&&x.tm_yday==y.tm_yday; strftime(o,32,today?"%H:%M":full?(x.tm_year==y.tm_year?"%b %e %H:%M":"%b %e %Y %H:%M"):(x.tm_year==y.tm_year?"%b %e":"%b %Y"),&x); }
+static void when(long t,char *o,int full){ time_t a=t,b=time(0); struct tm x,y; *o=0; if(!localtime_r(&a,&x)||!localtime_r(&b,&y)) return; int today=x.tm_year==y.tm_year&&x.tm_yday==y.tm_yday;
+  char hm[16]; int h=x.tm_hour%12; snprintf(hm,sizeof hm,"%d:%02d %s",h?h:12,x.tm_min%60,x.tm_hour<12?"AM":"PM"); /* 9:01 PM */
+  if(today){ snprintf(o,32,"%s",hm); return; }
+  char d[24]; strftime(d,sizeof d,full?(x.tm_year==y.tm_year?"%b %e":"%b %e %Y"):(x.tm_year==y.tm_year?"%b %e":"%b %Y"),&x); if(full) snprintf(o,32,"%s %s",d,hm); else snprintf(o,32,"%s",d); }
 static int utf8out(const uint32_t *u,int n,char *o,int max){ struct buf b={o,0,max}; o[0]=0; for(int i=0;i<n;i++) put(&b,u[i]); return b.n; }
 static int curr=-1,curc;
 static void header(const char *l,int lact,const char *t,const char *rr,int ract){ fill(0,4,0,C,BAR); button(0,1,10,l,KEY,FG,BAR,lact); puts_(1,12,C-11,t,WHITE,1); if(rr) button(0,C-10,C-1,rr,ACC,WHITE,BAR,ract); band(3,0,C,0x2584,BG,BAR); }

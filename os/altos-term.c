@@ -440,6 +440,7 @@ static void loadui(void) { char b[64]; int x, y, k, e, q, wl, sd; int n = rdstr(
   if (n >= 7 && sd >= 0 && sd <= 2) sound = sd; }
 static void text(const char *t, int x, int y, int r, int g, int b) { for (; *t; t++, x += CW) glyph((uint8_t)*t, x, y, CW, base, r, g, b, 38, 37, 35); }
 static int ncpu = -1, cpuz[24]; static char stold[96];
+static void hm12(char *o, const struct tm *tm) { int h = tm->tm_hour % 12; snprintf(o, 16, "%d:%02d %s", h ? h : 12, tm->tm_min % 60, tm->tm_hour < 12 ? "AM" : "PM"); } /* 9:01 PM */
 static void homeclock(void), drawitem(int i, int down), drawpin(void);
 static int tunread; static long bannert; /* text alerts, see below */
 static int lastmin = -1;
@@ -483,7 +484,7 @@ static void drawpin(void) {
     static const char *dn[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
     static const char *mn[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
     time_t t = time(0); struct tm tm; localtime_r(&t, &tm); char a[16], b[64]; lastmin = tm.tm_min;
-    if (t < 1700000000) { strcpy(a, "--:--"); b[0] = 0; } else { snprintf(a, 16, "%02d:%02d", tm.tm_hour, tm.tm_min); snprintf(b, 48, "%s %d %s", dn[tm.tm_wday % 7], tm.tm_mday, mn[tm.tm_mon % 12]); }
+    if (t < 1700000000) { strcpy(a, "--:--"); b[0] = 0; } else { hm12(a, &tm); snprintf(b, 48, "%s %d %s", dn[tm.tm_wday % 7], tm.tm_mday, mn[tm.tm_mon % 12]); }
     wmake(); bgfill(0, 0, W, H); status(1);
     utext(a, W / 2, 215, 170, 245, 243, 238, BG3, 0); utext(b, W / 2, 335, 40, 214, 210, 200, BG3, 0);
     int y = 392;
@@ -734,7 +735,7 @@ static void homeclock(void) {
   if (ui || cs || page != PG_HOME) return;
   time_t t = time(0); struct tm tm; localtime_r(&t, &tm); char a[16], b[48]; lastmin = tm.tm_min;
   if (t < 1700000000) { strcpy(a, "--:--"); strcpy(b, "Waiting for the time"); }
-  else { snprintf(a, 16, "%02d:%02d", tm.tm_hour, tm.tm_min); snprintf(b, 48, "%s %d %s", dn[tm.tm_wday % 7], tm.tm_mday, mn[tm.tm_mon % 12]); }
+  else { hm12(a, &tm); snprintf(b, 48, "%s %d %s", dn[tm.tm_wday % 7], tm.tm_mday, mn[tm.tm_mon % 12]); }
   bgfill(0, TOPY - 6, W, 566 - TOPY);
   utext(a, W / 2, 300, 190, 240, 238, 230, BG3, 0); utext(b, W / 2, 470, 44, bgon() ? 214 : 165, bgon() ? 210 : 160, bgon() ? 200 : 150, BG3, 0); dirty = 1;
 }
