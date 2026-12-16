@@ -167,12 +167,23 @@ static int pick(uint32_t ch, FT_UInt *gi) { /* the face to draw ch with: pref fi
   for (int k = 0; k < nface; k++) if ((*gi = FT_Get_Char_Index(face[k], ch))) return k;
   *gi = FT_Get_Char_Index(face[0], 0xFFFD); return 0;
 }
+/* Rendered glyphs are kept (by face, glyph and pixel size): rendering every character again on each redraw made
+   scrolling the cheat sheet and the terminal slow on the phone. */
+struct gcache { int k, ppem, left, top, w, h; FT_UInt gi; unsigned char *bm; };
+static struct gcache gcache[4096];
+static const struct gcache *gget(int k, FT_UInt gi) {
+  int ppem = face[k]->size->metrics.y_ppem; struct gcache *c = &gcache[(gi * 2654435761u ^ (unsigned)ppem * 40503u ^ (unsigned)k * 97u) & 4095];
+  if (c->bm && c->k == k && c->gi == gi && c->ppem == ppem) return c;
+  if (FT_Load_Glyph(face[k], gi, FT_LOAD_RENDER)) return 0;
+  FT_GlyphSlot g = face[k]->glyph; int w = (int)g->bitmap.width, h = (int)g->bitmap.rows; unsigned char *bm = malloc((size_t)w * h + 1); if (!bm) return 0;
+  for (int j = 0; j < h; j++) memcpy(bm + (size_t)j * w, g->bitmap.buffer + (size_t)j * g->bitmap.pitch, (size_t)w);
+  free(c->bm); c->bm = bm; c->k = k; c->gi = gi; c->ppem = ppem; c->left = g->bitmap_left; c->top = g->bitmap_top; c->w = w; c->h = h; return c;
+}
 static void glyph(uint32_t ch, int x, int y, int cw, int bl, int fr, int fg, int fb_, int br, int bg, int bb) {
-  FT_UInt gi; int k = pick(ch, &gi);
-  if (FT_Load_Glyph(face[k], gi, FT_LOAD_RENDER)) return;
-  FT_GlyphSlot g = face[k]->glyph; int gx = x + g->bitmap_left, gy = y + bl - g->bitmap_top; (void)cw;
-  for (unsigned j = 0; j < g->bitmap.rows; j++) for (unsigned i = 0; i < g->bitmap.width; i++) {
-    int X = gx + (int)i, Y = gy + (int)j, a = g->bitmap.buffer[j * g->bitmap.pitch + i];
+  FT_UInt gi; int k = pick(ch, &gi); const struct gcache *g = gget(k, gi); if (!g) return;
+  int gx = x + g->left, gy = y + bl - g->top; (void)cw;
+  for (int j = 0; j < g->h; j++) for (int i = 0; i < g->w; i++) {
+    int X = gx + i, Y = gy + j, a = g->bm[j * g->w + i];
     if (!a || X < 0 || Y < 0 || X >= W || Y >= H) continue;
     uint32_t *d = (uint32_t *)(fb + (size_t)Y * ST) + X; int r0 = br, g0 = bg, b0 = bb;
     if (br < 0) { r0 = *d >> v.red.offset & 255; g0 = *d >> v.green.offset & 255; b0 = *d >> v.blue.offset & 255; } /* over a wallpaper: blend with what is there */
@@ -1240,21 +1251,31 @@ static void cload(void) {
   }
   while (ncl && !cl[ncl - 1].n && cl[ncl - 1].k != CK_RULE) ncl--;
 }
-static void cdraw(void) {
-  if (ui || cs || page != PG_CHEAT) return;
-  int rows = crows(), w = cwid(), x = 36; rect(0, CY0, W, H - CY0, 20, 20, 19);
-  for (int r = 0; r < rows && ctop + r < ncl; r++) {
-    struct cline *l = &cl[ctop + r]; int y = CY0 + r * CH;
-    if (l->k == CK_RULE) { rect(x, y + CH / 2, w * CW, 2, 58, 57, 54); continue; }
+#define CBARX (W - 30) /* the scroll bar's strip, right of the text */
+static void cbar(void) { int rows = crows(); rect(CBARX, CY0, W - CBARX, H - CY0, 20, 20, 19);
+  if (ncl > rows) { int th = H - CY0 - 24, bh = th * rows / ncl, by = CY0 + th * ctop / ncl; if (bh < 40) bh = 40; if (by + bh > CY0 + th) by = CY0 + th - bh; rrectr(W - 18, by, 8, bh, 4, 110, 108, 102); } }
+static void crow(int r) { /* screen row r of the cheat sheet */
+  int w = cwid(), x = 36, y = CY0 + r * CH; rect(0, y, CBARX, CH, 20, 20, 19); if (ctop + r >= ncl) return;
+  { struct cline *l = &cl[ctop + r];
+    if (l->k == CK_RULE) { rect(x, y + CH / 2, w * CW, 2, 58, 57, 54); return; }
     int code = l->k == CK_CODE, br = code ? 36 : 20, bg = code ? 35 : 20, bb = code ? 33 : 19;
     if (code) rect(x - 8, y, w * CW + 16, CH, br, bg, bb);
     int fr = l->k == CK_HEAD ? ACR2 : code ? 234 : 190, fg = l->k == CK_HEAD ? ACG2 : code ? 230 : 186, fb_ = l->k == CK_HEAD ? ACB2 : code ? 222 : 176;
     for (int i = 0; i < l->n; i++) if (l->c[i] != ' ') { if (!special(l->c[i], x + i * CW, y, fr, fg, fb_)) glyph(l->c[i], x + i * CW, y, CW, base, fr, fg, fb_, br, bg, bb); }
   }
-  if (ncl > rows) { int th = H - CY0 - 24, bh = th * rows / ncl, by = CY0 + th * ctop / ncl; if (bh < 40) bh = 40; if (by + bh > CY0 + th) by = CY0 + th - bh; rrectr(W - 18, by, 8, bh, 4, 110, 108, 102); }
-  dirty = 1;
 }
-static void cscroll(int d) { if (ui || cs || page != PG_CHEAT) return; int mx = ncl - crows(); if (mx < 0) mx = 0; int t = ctop + d; t = t < 0 ? 0 : t > mx ? mx : t; if (t != ctop) { ctop = t; cdraw(); } }
+static void cdraw(void) {
+  if (ui || cs || page != PG_CHEAT) return;
+  int rows = crows(); rect(0, CY0, W, H - CY0, 20, 20, 19);
+  for (int r = 0; r < rows; r++) crow(r);
+  cbar(); dirty = 1;
+}
+static void cscroll(int d) { if (ui || cs || page != PG_CHEAT) return; int rows = crows(), mx = ncl - rows; if (mx < 0) mx = 0; int t = ctop + d; t = t < 0 ? 0 : t > mx ? mx : t; if (t == ctop) return;
+  d = t - ctop; ctop = t; if (d >= rows || -d >= rows) { cdraw(); return; }
+  int n = rows - (d > 0 ? d : -d); size_t rb = (size_t)CH * ST; /* move the rows that stay, then draw only the ones that came in */
+  if (d > 0) { memmove(fb + (size_t)CY0 * ST, fb + (size_t)CY0 * ST + d * rb, n * rb); for (int r = n; r < rows; r++) crow(r); }
+  else { memmove(fb + (size_t)CY0 * ST - d * rb, fb + (size_t)CY0 * ST, n * rb); for (int r = 0; r < -d; r++) crow(r); }
+  cbar(); dirty = 1; }
 static void redraw(void) {
   if (ui) { if (ui != 6) drawpin(); return; }
   if (cs) { drawcall(1); return; }
