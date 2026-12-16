@@ -214,17 +214,35 @@ static int x0(void) { return (W - COLS * CW) / 2; }
 static int vsock = -1, vshow, vrate, vhot, vfull; /* vfull: the picture fills the screen, turned for landscape */ static pid_t vpid; static uint8_t *vmem; static uint32_t vepoch; static long vsec;
 static int pshow; /* a photo from Texts covers the app page; see "photos" below */
 static int vmay(void) { return vsock >= 0 && ui == 0 && on && page == PG_APP && !cs && !pshow; }
+/* ---- copy and paste: a long press on the terminal selects (a word, or nothing on a blank), dragging moves the end, the
+   marks at either end can be dragged after; a bar over the text offers Copy, Paste and Select all. The clipboard is
+   CLIP_FILE (root's, in /run: gone at power off); anything root writes there can be pasted. Only on the app page,
+   unlocked, screen on, no call; the lock, screen off, another page and a new keyboard layout drop the selection. ---- */
+#ifndef CLIP_FILE
+#define CLIP_FILE "/run/altos-clip"
+#endif
+#define CLIP_MAX 16384
+#define BARH 112
+static int selon, selbar; /* selon: 1 a selection sa..sb, 2 only a spot (a blank was pressed); selbar: 1 the bar, 2 "Copied" */
+static VTermPos sa, sb; static int barx, bary, barw, barn, bard = -1, barb[3]; static long seltoast;
+static void selclear(void), barpaint(void);
+static int pbefore(VTermPos a, VTermPos b) { return a.row < b.row || (a.row == b.row && a.col < b.col); }
+static int insel(int r, int c) { if (selon != 1) return 0; VTermPos a = pbefore(sb, sa) ? sb : sa, b = pbefore(sb, sa) ? sa : sb, p = {r, c};
+  return !pbefore(p, a) && !pbefore(b, p); }
+static int underbar(int r, int c, int n) { return selbar && TOPY + (r + 1) * CH > bary && TOPY + r * CH < bary + BARH && x0() + (c + n) * CW > barx && x0() + c * CW < barx + barw; } /* n cells wide */
 static void cell(int row, int col) {
   if (pshow || vfull) return; /* under the photo or the full-screen picture */
   if (vshow && TOPY + row * CH < TOPY + VH) return; /* under the picture */
   if (ui || page != PG_APP || cs) return; /* nothing from the terminal may show on the lock screen, home, settings or a call */
   VTermScreenCell c; VTermPos p = {row, col};
   if (!vterm_screen_get_cell(vs, p, &c)) return;
+  if (underbar(row, col, c.width > 1 ? c.width : 1)) return; /* the copy and paste bar covers it (a wide character, a part of it) */
   if (c.chars[0] == (uint32_t)-1) return; /* right half of a wide character */
   vterm_screen_convert_color_to_rgb(vs, &c.fg); vterm_screen_convert_color_to_rgb(vs, &c.bg);
   VTermColor f = c.fg, b = c.bg; int rev = c.attrs.reverse;
   if (curvis && cur.row == row && cur.col == col) rev = !rev;
   if (rev) { VTermColor t = f; f = b; b = t; }
+  int sl = insel(row, col); if (sl) { b.rgb.red = ACRD; b.rgb.green = ACGD; b.rgb.blue = ACBD; f.rgb.red = f.rgb.green = f.rgb.blue = 255; }
   int x = x0() + col * CW, y = TOPY + row * CH, w = CW * (c.width > 1 ? c.width : 1);
   rect(x, y, w, CH, b.rgb.red, b.rgb.green, b.rgb.blue);
   if (c.attrs.conceal || !c.chars[0] || c.chars[0] == ' ') goto ul;
@@ -234,6 +252,9 @@ static void cell(int row, int col) {
   }
 ul:
   if (c.attrs.underline) rect(x, y + CH - 4, w, 2, f.rgb.red, f.rgb.green, f.rgb.blue);
+  if (sl) { VTermPos a = pbefore(sb, sa) ? sb : sa, e = pbefore(sb, sa) ? sa : sb; /* the marks to drag: left of the first cell, right of the last */
+    if (a.row == row && a.col == col) rect(x, y, 6, CH, ACR2, ACG2, ACB2);
+    if (e.row == row && (e.col == col || (c.width > 1 && e.col == col + 1))) rect(x + w - 6, y, 6, CH, ACR2, ACG2, ACB2); }
 }
 /* A scroll moves the pixels instead of drawing every cell again. Damage is reported per cell (TERM_DAMAGE), so libvterm
    calls back in order and the pixels always match its cells when a move comes; its merged SCROLL mode keeps damage pending
@@ -242,7 +263,7 @@ ul:
    a picture. */
 #define TERM_DAMAGE VTERM_DAMAGE_CELL
 static int moverect(VTermRect d, VTermRect s, void *u) {
-  (void)u; if (ui || page != PG_APP || cs || pshow || vfull || vshow) return 0;
+  (void)u; if (ui || page != PG_APP || cs || pshow || vfull || vshow || selon || selbar) return 0; /* a selection stays where it is */
   int x = x0() + s.start_col * CW, dx = x0() + d.start_col * CW, w = (s.end_col - s.start_col) * CW, n = (s.end_row - s.start_row) * CH;
   int sy = TOPY + s.start_row * CH, dy = TOPY + d.start_row * CH;
   if (w <= 0 || n <= 0 || x < 0 || dx < 0 || x + w > W || dx + w > W || sy < TOPY || dy < TOPY || sy + n > KBY || dy + n > KBY) return 0;
@@ -431,7 +452,7 @@ static struct key lay[5][MAXR][MAXK] = {
 #define LONG_MS 500
 #define REP_MS 400
 #define SPACE_STEP 40
-struct touch { int x, y, down, text, moved, done, sp, gen, big; struct key *k; int kx, ky, kw, px, py, pw; long t; };
+struct touch { int x, y, down, text, moved, done, sp, gen, big, drop; struct key *k; int kx, ky, kw, px, py, pw; long t; };
 static struct touch T[10];
 static int gen; static long shift_t; /* gen changes when the whole keyboard is redrawn */
 static int ischar(struct key *k) { return k->c > K_PAD; }
@@ -523,7 +544,7 @@ static void unpop(struct touch *t) {
 static void status(int force), redraw(void), saveui(void), setpage(int p), banner(void);
 static void vheat(int hot), vblock(void), vallow(void), vend(void), vredraw(void);
 static void relayout(int h) {
-  hidden = h; KBY = h ? H : H - kbh(); ROWS = (KBY - TOPY) / CH;
+  selclear(); hidden = h; KBY = h ? H : H - kbh(); ROWS = (KBY - TOPY) / CH;
   struct winsize ws = {.ws_row = ROWS, .ws_col = COLS, .ws_xpixel = W, .ws_ypixel = KBY};
   vshow = 0; vterm_set_size(vt, ROWS, COLS); ioctl(pty_fd, TIOCSWINSZ, &ws); redraw();
 }
@@ -654,7 +675,7 @@ static void drawpin(void) {
   for (int i = 0; i < 15; i++) padkey(i, i == 9 && ui != 1 ? "Cancel" : d[i]);
   dirty = 1;
 }
-static void dropt(void) { for (int i = 0; i < 10; i++) { T[i].k = 0; T[i].text = 0; T[i].done = 1; } gen++; pgen++; }
+static void dropt(void) { for (int i = 0; i < 10; i++) { T[i].k = 0; T[i].text = 0; T[i].done = 1; } gen++; pgen++; selclear(); }
 static void pinscreen(int m) { vblock(); bannert = 0; ui = m; offt = 0; wipe(); dropt(); shift = ctrl = alt = 0; drawpin(); }
 static void leave(void) { wipe(); explicit_bzero(pin1, sizeof pin1); msg[0] = 0; dropt(); ui = 0; sym = 0; redraw(); vallow(); }
 static void lock(void) { if (!haspin()) return; explicit_bzero(pin1, sizeof pin1); msg[0] = 0; pinscreen(1); }
@@ -751,7 +772,7 @@ static void corners(int x, int y, int s, int in, int r, int g, int b) { /* four 
 /* the leave-full-screen mark: the phone's top right corner, the viewer's top left, in the black bar */
 static void vexiticon(void) { int y = (H - VHF) / 2 - 60; if (y < 0) y = 0; rect(W - 110, y, 110, 60, 0, 0, 0); corners(W - 82, y + 8, 44, 1, 200, 196, 186); }
 static void vsend(uint32_t type, uint32_t a) { struct vmsg m = {VMAGIC, type, a, vepoch}; if (vsock >= 0) send(vsock, &m, sizeof m, MSG_DONTWAIT | MSG_NOSIGNAL); }
-static void vredraw(void) { if (ui || !on || page != PG_APP || cs || pshow || vfull) return; rect(0, TOPY - 6, W, VH + 12, 20, 20, 19); status(1); VTermRect r = {0, ROWS, 0, COLS}; vterm_screen_flush_damage(vs); damage(r, 0); }
+static void vredraw(void) { if (ui || !on || page != PG_APP || cs || pshow || vfull) return; rect(0, TOPY - 6, W, VH + 12, 20, 20, 19); status(1); VTermRect r = {0, ROWS, 0, COLS}; vterm_screen_flush_damage(vs); damage(r, 0); barpaint(); }
 static void vdrain(void) { char b[64]; for (int i = 0; i < 256 && vsock >= 0 && recv(vsock, b, sizeof b, MSG_DONTWAIT | MSG_TRUNC) > 0; i++); }
 static int vnormal(void) { /* leave full screen; 1 if it was on. The caller redraws. Old frames carry an old epoch. */
   if (!vfull) return 0; vfull = 0; if (vsock >= 0) { vepoch++; vsend(V_MODE, 0); } return 1; }
@@ -1261,7 +1282,7 @@ static void redraw(void) {
   if (page == PG_APP && vfull) { rect(0, 0, W, H, 0, 0, 0); vexiticon(); dirty = 1; return; } /* the next frame fills it */
   if (page == PG_HOME) wmake(); bgfill(0, 0, W, H); status(1);
   if (page == PG_APP && pshow) pdraw();
-  else if (page == PG_APP) { VTermRect all = {0, ROWS, 0, COLS}; vterm_screen_flush_damage(vs); damage(all, 0); drawkb(); }
+  else if (page == PG_APP) { VTermRect all = {0, ROWS, 0, COLS}; vterm_screen_flush_damage(vs); damage(all, 0); drawkb(); barpaint(); }
   else if (page == PG_PHONE) { for (int i = 0; i < P_N; i++) drawphitem(i, 0); drawnumber(); }
   else if (page == PG_CHEAT) { utext("Cheat sheet", 60, 150, 60, 240, 238, 230, 20, 20, 19, 1); logo(W - 60 - logow(120), 90, 120); cdraw(); }
   else { if (page == PG_SET) { utext("Settings", 60, 150, 60, 240, 238, 230, 20, 20, 19, 1); logo(W - 60 - logow(120), 90, 120);
@@ -1305,6 +1326,125 @@ static void act(int i) {
   }
   drawitem(i, 0);
 }
+/* ---- copy and paste (state and highlight: see cell) ---- */
+static int selvis(void) { return !ui && on && page == PG_APP && !cs && !pshow && !vfull; }
+static void selrows(int r0, int r1) { if (!selvis()) return; if (r0 < 0) r0 = 0; if (r1 >= ROWS) r1 = ROWS - 1; for (int r = r0; r <= r1; r++) for (int c = 0; c < COLS; c++) cell(r, c); dirty = 1; }
+static void selspan(int *r0, int *r1) { *r0 = sa.row < sb.row ? sa.row : sb.row; *r1 = sa.row < sb.row ? sb.row : sa.row; }
+static int bwid(int k) { return k == 2 ? 290 : k == 3 ? 270 : 210; } /* Copy, Paste, Select all, Copied */
+static const char *blab(int k) { return k == 0 ? "Copy" : k == 1 ? "Paste" : k == 2 ? "Select all" : "Copied"; }
+static int clipread(char *o, int max);
+static void barpaint(void) {
+  if (!selbar || !selvis()) return;
+  rrfill(barx, bary, barw, BARH, BARH / 2, 46, 44, 54, 250); rrstroke(barx, bary, barw, BARH, BARH / 2, 3, 255, 255, 255, 50, 20);
+  int x = barx + 16, paste = clipread(0, 0) > 0;
+  for (int i = 0; i < barn; i++) { int k = barb[i], w = bwid(k), off = k == 1 && !paste;
+    if (i) rect(x - 1, bary + 28, 2, BARH - 56, 86, 83, 94);
+    if (bard == i && !off) rrfill(x + 6, bary + 12, w - 12, BARH - 24, (BARH - 24) / 2, ACR, ACG, ACB, 256);
+    if (k == 3) itext(blab(k), x + w / 2, bary + BARH / 2, 38, IF_MED, ACR2, ACG2, ACB2, 256, 0);
+    else itext(blab(k), x + w / 2, bary + BARH / 2, 38, IF_MED, off ? 120 : 244, off ? 117 : 241, off ? 126 : 250, 256, 0);
+    x += w; }
+  dirty = 1;
+}
+static void barhide(void) {
+  if (!selbar) return; selbar = 0; bard = -1; if (!selvis()) return;
+  int ye = bary + BARH < KBY ? bary + BARH : KBY; if (ye <= bary) return;
+  rect(barx, bary, barw, ye - bary, 20, 20, 19); selrows((bary - TOPY) / CH, (ye - 1 - TOPY) / CH);
+}
+static void barlayout(int k) { /* k: 1 the bar's buttons for the selection, 2 "Copied" */
+  barn = 0; if (k == 2) barb[barn++] = 3; else { if (selon == 1) barb[barn++] = 0; barb[barn++] = 1; barb[barn++] = 2; }
+  barw = 32; for (int i = 0; i < barn; i++) barw += bwid(barb[i]); barx = (W - barw) / 2;
+}
+static void barshow(void) { /* the bar above the selection, else under it, always between the bar (or the picture) and the keyboard */
+  if (!selon || !selvis()) return; barhide(); barlayout(1); int r0, r1; selspan(&r0, &r1);
+  int lim = vshow ? TOPY + VH + 8 : TOPY + 8, y = TOPY + r0 * CH - BARH - 24;
+  if (y < lim) y = TOPY + (r1 + 1) * CH + 24; if (y + BARH > KBY - 8) y = KBY - 8 - BARH; if (y < lim) y = lim;
+  bary = y; selbar = 1; barpaint();
+}
+static int barbtn(int x, int y) { /* the button under (x, y), -1 if none */
+  if (selbar != 1 || y < bary || y >= bary + BARH || x < barx || x >= barx + barw) return -1;
+  int a = barx + 16; for (int i = 0; i < barn; i++) { a += bwid(barb[i]); if (x < a) return i; } return barn - 1;
+}
+static void selclear(void) { if (!selon && !selbar) return; int r0, r1, had = selon == 1; selspan(&r0, &r1); selon = 0; barhide(); if (had) selrows(r0, r1); }
+static VTermPos tcell(int x, int y) { int r = y < TOPY ? 0 : (y - TOPY) / CH, c = x < x0() ? 0 : (x - x0()) / CW; VTermPos p = {r >= ROWS ? ROWS - 1 : r, c >= COLS ? COLS - 1 : c}; return p; }
+static int blank(int r, int c) { VTermScreenCell x; VTermPos p = {r, c}; if (!vterm_screen_get_cell(vs, p, &x)) return 1; return x.chars[0] != (uint32_t)-1 && (!x.chars[0] || x.chars[0] == ' '); }
+static void selstart(struct touch *t) { /* a long press: the word under the finger, or just the spot on a blank */
+  t->done = 1; if (!selvis()) return; selclear(); VTermPos p = tcell(t->x, t->y); sa = sb = p;
+  if (blank(p.row, p.col)) selon = 2;
+  else { while (sa.col > 0 && !blank(p.row, sa.col - 1)) sa.col--; while (sb.col < COLS - 1 && !blank(p.row, sb.col + 1)) sb.col++; selon = 1; selrows(p.row, p.row); }
+  t->text = 6; t->moved = 0; t->px = t->x; t->py = t->y;
+}
+static void selmove(struct touch *t) { /* text 6 moves the end, 7 the start */
+  if (!selon || !selvis()) return;
+  if (!t->moved) { if (abs(t->x - t->px) < 30 && abs(t->y - t->py) < 30) return; t->moved = 1; } /* a trembling finger keeps the word */
+  VTermPos p = tcell(t->x, t->y), *e = t->text == 7 ? &sa : &sb; if (selon == 1 && p.row == e->row && p.col == e->col) return;
+  int o0, o1, n0, n1; selspan(&o0, &o1); selon = 1; *e = p; selspan(&n0, &n1); selrows(o0 < n0 ? o0 : n0, o1 > n1 ? o1 : n1);
+}
+static int selgrab(struct touch *t) { /* a touch on one of the selection's ends drags it */
+  VTermPos a = pbefore(sb, sa) ? sb : sa, e = pbefore(sb, sa) ? sa : sb;
+  int ax = x0() + a.col * CW, ay = TOPY + a.row * CH + CH / 2, ex = x0() + (e.col + 1) * CW, ey = TOPY + e.row * CH + CH / 2;
+  int da = abs(t->x - ax) + abs(t->y - ay), de = abs(t->x - ex) + abs(t->y - ey), na = abs(t->x - ax) < 60 && abs(t->y - ay) < 50, ne = abs(t->x - ex) < 60 && abs(t->y - ey) < 50;
+  if (!na && !ne) return 0;
+  sa = a; sb = e; barhide(); t->text = ne && (!na || de <= da) ? 6 : 7; t->done = t->moved = 1; return 1;
+}
+static int u8put(char *o, uint32_t c) {
+  if (c < 0x80) { o[0] = (char)c; return 1; } if (c < 0x800) { o[0] = (char)(0xc0 | c >> 6); o[1] = (char)(0x80 | (c & 63)); return 2; }
+  if (c < 0x10000) { o[0] = (char)(0xe0 | c >> 12); o[1] = (char)(0x80 | (c >> 6 & 63)); o[2] = (char)(0x80 | (c & 63)); return 3; }
+  o[0] = (char)(0xf0 | c >> 18); o[1] = (char)(0x80 | (c >> 12 & 63)); o[2] = (char)(0x80 | (c >> 6 & 63)); o[3] = (char)(0x80 | (c & 63)); return 4;
+}
+static int u8get(const unsigned char *s, int n, uint32_t *c) { /* the length of one well-formed UTF-8 character at s, 0 if malformed */
+  int l = s[0] < 0x80 ? 1 : s[0] >= 0xc2 && s[0] <= 0xdf ? 2 : s[0] >= 0xe0 && s[0] <= 0xef ? 3 : s[0] >= 0xf0 && s[0] <= 0xf4 ? 4 : 0;
+  if (!l || l > n) return 0; uint32_t v = l == 1 ? s[0] : s[0] & (0x7f >> l);
+  for (int i = 1; i < l; i++) { if ((s[i] & 0xc0) != 0x80) return 0; v = v << 6 | (s[i] & 63); }
+  if ((l == 3 && (v < 0x800 || (v >= 0xd800 && v <= 0xdfff))) || (l == 4 && (v < 0x10000 || v > 0x10ffff))) return 0; *c = v; return l;
+}
+static int seltext(char *o, int max) { /* the selected text: lines end in a newline unless the text runs on into the next row */
+  int n = 0; if (selon != 1) { o[0] = 0; return 0; } VTermPos a = pbefore(sb, sa) ? sb : sa, e = pbefore(sb, sa) ? sa : sb;
+  for (int r = a.row; r <= e.row && r < ROWS; r++) { int c0 = r == a.row ? a.col : 0, c1 = r == e.row ? e.col : COLS - 1, end = n;
+    for (int c = c0; c <= c1; c++) { VTermScreenCell x; VTermPos p = {r, c}; if (!vterm_screen_get_cell(vs, p, &x) || x.chars[0] == (uint32_t)-1) continue;
+      if (!x.chars[0]) { x.chars[0] = ' '; x.chars[1] = 0; }
+      for (int k = 0; k < VTERM_MAX_CHARS_PER_CELL && x.chars[k]; k++) { if (n + 4 >= max) goto full; n += u8put(o + n, x.chars[k]); }
+      if (x.chars[0] != ' ') end = n; }
+    n = end; /* no spaces at a line's end */
+    if (r < e.row && !(c1 == COLS - 1 && !blank(r, COLS - 1))) { if (n + 1 >= max) goto full; o[n++] = '\n'; } }
+full: while (n && o[n - 1] == '\n') n--; o[n] = 0; return n;
+}
+static int clipread(char *o, int max) { /* the clipboard: a regular file of this user's that nobody else can write, at most CLIP_MAX; o 0: only its size */
+  int d = open(CLIP_FILE, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC), n = -1; if (d < 0) return -1; struct stat t;
+  if (!fstat(d, &t) && S_ISREG(t.st_mode) && t.st_uid == geteuid() && !(t.st_mode & 022) && t.st_size <= CLIP_MAX) {
+    if (!o) n = (int)t.st_size; else { ssize_t k = 0; n = 0; while (n < max && (k = read(d, o + n, max - n)) > 0) n += (int)k; if (k < 0) n = -1; } }
+  close(d); return n;
+}
+static int pasteok(uint32_t c) { /* no control characters (an Escape could act on the terminal) and no invisible or direction-changing ones */
+  return c >= 0x20 && c != 0x7f && !(c >= 0x80 && c < 0xa0) && !(c >= 0x200b && c <= 0x200f) && !(c >= 0x202a && c <= 0x202e) && !(c >= 0x2060 && c <= 0x2069) && c != 0xfeff;
+}
+static int pcap_; static void capout(const char *s, size_t n, void *u) { (void)s; (void)u; pcap_ += (int)n; }
+static int bracketed(void) { pcap_ = 0; vterm_output_set_callback(vt, capout, 0); vterm_keyboard_start_paste(vt); vterm_output_set_callback(vt, out, 0); return pcap_ > 0; }
+/* What a paste types. A program that asked for bracketed paste (Claude) gets the text as it is, lines ending in Enter, between
+   the paste marks. Anything else (the shell, Texts, Contacts) gets one line: a newline or tab becomes a space, so a paste can
+   never run a command or send a text by itself. */
+static int clipfilter(const char *in, int n, char *o, int br) {
+  int m = 0; while (n && (in[n - 1] == '\n' || in[n - 1] == '\r')) n--;
+  for (int i = 0; i < n;) { uint32_t c; int l = u8get((const unsigned char *)in + i, n - i, &c); if (!l) { i++; continue; } i += l;
+    if (c == '\r' || c == '\n') { if (c == '\r' && i < n && in[i] == '\n') i++; if (br) o[m++] = '\r'; else if (m && o[m - 1] != ' ') o[m++] = ' '; continue; }
+    if (c == '\t') { o[m++] = br ? '\t' : ' '; continue; }
+    if (pasteok(c)) m += u8put(o + m, c); }
+  return m;
+}
+static void clippaste(void) {
+  static char in[CLIP_MAX], o[CLIP_MAX + 8]; if (!selvis()) return; int n = clipread(in, CLIP_MAX); if (n <= 0) return;
+  int br = bracketed(), m = clipfilter(in, n, o, br); if (!m) return;
+  if (br) out("\033[200~", 6, 0); out(o, m, 0); if (br) out("\033[201~", 6, 0);
+}
+static void selcopy(void) {
+  static char o[CLIP_MAX + 1]; int n = seltext(o, sizeof o), y = bary; selclear();
+  if (n > 0 && !wrfile(CLIP_FILE, o) && selvis()) { barlayout(2); bary = y; selbar = 2; barpaint(); seltoast = now() + 1200; }
+}
+static void baract(int k) {
+  if (k == 0) selcopy();
+  else if (k == 1) { if (clipread(0, 0) > 0) { clippaste(); selclear(); } else barpaint(); }
+  else if (k == 2) { sa.row = sa.col = 0; sb.row = ROWS - 1; sb.col = COLS - 1; selon = 1; selrows(0, ROWS - 1); barshow(); }
+}
+static int seltick(void) { if (selbar != 2) return -1; long l = seltoast - now(); if (l <= 0) { barhide(); return -1; } return (int)l; }
 static void pgdown(struct touch *t) {
   t->text = 3; t->done = 1; t->gen = pgen; t->sp = itemat(t->x, t->y);
   if (page == PG_CHEAT) { t->sp = -1; t->py = t->y; return; } /* a drag scrolls; py: where the last whole line was taken */
@@ -1353,18 +1493,23 @@ static void tdown(struct touch *t) {
     t->down = 1; t->k = 0; t->text = 4; t->moved = t->big = 0; t->done = 1; t->gen = cgen; t->sp = cbtn(t->x, t->y); if (t->sp >= 0) drawcbtn(t->sp, 1); return; }
   if (ui) { t->down = 1; t->k = 0; t->text = t->moved = t->big = 0; t->done = 1; pintap(t->x, t->y); return; }
   for (int i = 0; i < 10; i++) if (T[i].down && &T[i] != t) commit(&T[i]);
-  t->down = 1; t->text = t->moved = t->done = t->big = 0; t->k = 0; t->sp = t->x; t->t = now();
+  t->down = 1; t->text = t->moved = t->done = t->big = t->drop = 0; t->k = 0; t->sp = t->x; t->t = now();
   if (vfull && page == PG_APP) { t->k = 0; t->text = 2; t->sp = t->y; return; } /* full-screen picture: every touch is the player's */
   if (t->y < TOPY) { t->done = 1; if (bannert && on) opentexts(); else if (page != PG_HOME && t->x < 300) setpage(PG_HOME); else if (page == PG_APP && hidden) relayout(0); return; } /* the bar */
   if (page != PG_APP) { pgdown(t); return; }
   if (pshow) { t->k = 0; t->text = 5; t->done = 1; return; } /* on the photo: nothing reaches the terminal */
   if (vhit(t->x, t->y)) { t->k = 0; t->text = 2; t->sp = t->x; return; } /* on the picture: nothing reaches the terminal */
+  if (selbar == 2 && !selon) barhide(); /* "Copied" goes with the next touch */
+  if (selon || selbar) { int b = barbtn(t->x, t->y); if (b >= 0) { t->text = 8; t->sp = b; t->done = 1; bard = b; barpaint(); return; }
+    if (selon == 1 && selbar == 1 && t->y < KBY && selgrab(t)) return;
+    selclear(); t->drop = 1; } /* a tap beside the selection only drops it; a drag still scrolls, a long press selects again, a key still types */
   if (!(t->k = hit(t->x, t->y, &t->kx, &t->ky, &t->kw))) { t->text = 1; t->sp = t->y; return; }
   if (ischar(t->k)) { show(t); return; }
   t->done = 1; press(t->k); if (!t->k) return; /* the press opened another screen */
   int c = t->k->c; if (c != K_SYM && c != K_SYM2 && c != K_KBD && c != K_HIDE && c != K_SHIFT && c != K_CTRL && c != K_ALT && !ui && on && page == PG_APP) show(t); else t->gen = -1;
 }
 static void tmove(struct touch *t) {
+  if (t->text >= 6) { if (t->text <= 7) selmove(t); return; } /* 6, 7: an end of the selection; 8: a bar button */
   if (t->text == 4 || t->text == 5) return;
   if (t->text == 3) { pgmove(t); return; }
   if (t->text == 2) { if (abs((vfull ? t->y : t->x) - t->sp) > 60) t->moved = 1; return; } /* full screen: along the turned picture */
@@ -1393,6 +1538,8 @@ static void tmove(struct touch *t) {
 static int wanttaps(void) { int d = open(TAP_FILE, O_RDONLY | O_CLOEXEC); if (d < 0) return 0; int held = flock(d, LOCK_SH | LOCK_NB) && errno == EWOULDBLOCK; close(d); return held; }
 static void sendtap(struct touch *t) { if (t->y < TOPY || t->x < x0()) return; int r = (t->y - TOPY) / CH, c = (t->x - x0()) / CW; if (r >= ROWS || c >= COLS) return; vterm_mouse_move(vt, r, c, 0); vterm_mouse_button(vt, 1, 1, 0); vterm_mouse_button(vt, 1, 0, 0); }
 static void tup(struct touch *t) {
+  if (t->text >= 6) { if (t->text <= 7) barshow(); else if (t->text == 8) { int b = barbtn(t->x, t->y); bard = -1; if (b == t->sp && selvis()) baract(barb[b]); else barpaint(); }
+    t->down = t->text = 0; t->k = 0; return; }
   if (t->text == 4) { callup(t); t->down = t->text = 0; t->k = 0; return; }
   if (t->text == 5) { if (pshow && !ui && on && !cs && page == PG_APP) phclose(); t->down = t->text = 0; t->k = 0; return; }
   if (t->text == 3) { pgup(t); t->down = t->text = 0; t->k = 0; return; }
@@ -1400,13 +1547,16 @@ static void tup(struct touch *t) {
     if (vfull && !ui && on) { if (t->moved) vsend(V_SEEK, 1000 + (t->y - t->sp) / 12); else if (t->x > W - 160 && t->y < (H - VHF) / 2 + 80) vsetfull(0); else vsend(V_TOGGLE, 0); }
     else if (vshow && !ui && on) { if (t->moved) vsend(V_SEEK, 1000 + (t->x - t->sp) / 12); else if (t->x > W - 84 && t->y < TOPY + 60) { vsend(V_STOP, 0); vhide(); } else if (t->x < 84 && t->y < TOPY + 60) vsetfull(1); else vsend(V_TOGGLE, 0); }
     t->down = t->text = 0; t->k = 0; return; }
-  if (t->text && !t->moved && !t->done && !hidden && on && !ui && wanttaps()) sendtap(t);
+  if (t->text && !t->moved && t->drop) ; /* it only dropped a selection */
+  else if (t->text && !t->moved && !t->done && !hidden && on && !ui && wanttaps()) sendtap(t);
   else if (t->text && !t->moved && hidden) relayout(0);
   else if (t->k) { if (t->done) unpop(t); else commit(t); }
   t->down = t->text = 0; t->k = 0;
 }
 static int ttick(void) { /* long press and key repeat; returns the poll timeout */
-  int to = -1; long n = now();
+  int to = seltick(); long n = now();
+  for (int i = 0; i < 10; i++) { struct touch *t = &T[i]; if (!t->down || t->text != 1 || t->moved || t->done) continue; /* a still finger on the text */
+    if (to < 0 || to > 20) to = 20; if (n - t->t > LONG_MS) selstart(t); }
   for (int i = 0; i < 10; i++) { struct touch *t = &T[i]; if (!t->down || !t->k) continue;
     if (repeats(t->k)) { to = 20; if (n - t->t > REP_MS) { press(t->k); if (!t->k) continue; t->t = n - REP_MS + 50; } }
     else if (!t->done && t->k->alt) { to = 20; if (n - t->t > LONG_MS) { struct key a = {t->k->alt, 0, 2, 0}; int c = t->k->alt; t->done = 1; press(&a);

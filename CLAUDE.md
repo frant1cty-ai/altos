@@ -127,6 +127,11 @@ Written and tested here, NOT installed on the phone yet (2026-12-16), branch `sp
   checked against the phone's `/run/altos-mixer.txt` or stock mixer_paths.xml yet. No ACDB echo cancelling: the far end may hear
   an echo. Install: altos-term, altos-phoned, `/opt/altos-audio/altos-callaudio`, reboot. Tests: altos-term 568, test_phoned 61.
 
+Written and tested here, NOT installed on the phone yet (2026-12-16), branch `copy-paste` (on `altos-2-all`, altos-term only):
+- Copy and paste in the terminal page (Claude, Terminal, Texts, Contacts): long press selects, drag adjusts, a Copy / Paste /
+  Select all bar; clipboard `/run/altos-clip` (see os/CLAUDE.md for the paste rules). Tests: altos-term 626 checks (39 new; the lock,
+  the clipboard owner check, one-line paste and the bar were each broken on purpose and their tests failed). Install: altos-term, reboot.
+
 One install for all three (branch `altos-2-all` = altos-2 + speakerphone): `tools/install-all.sh` (altos-term, altos-phoned,
 altos-callaudio, the Inter fonts), then reboot.
 

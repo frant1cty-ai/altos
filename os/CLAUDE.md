@@ -90,6 +90,15 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
   `S 0 -` no service, shown as "no svc"; `S -1 -` unknown: dark bars, no label), and a Wi-Fi fan from wlan0's level in
   `/proc/net/wireless` (dark when not joined; all arcs purple when joined but no level, e.g. as a hotspot). Thresholds:
   LTE RSRP -85/-95/-105/-115, 3G/2G RSSI -89/-97/-103/-107, Wi-Fi -55/-66/-77/-88 dBm. Temperatures come from the `cpu*-usr` thermal zones.
+- Copy and paste (altos-term, terminal page only, so it works in Claude, Terminal, Texts and Contacts): a 0.5 s still press on the
+  text selects the word under the finger (a blank: nothing, the bar then offers only Paste); keep holding and drag to move the end;
+  the purple marks at either end can be dragged afterwards. A floating bar offers Copy, Paste and Select all; a tap elsewhere drops the
+  selection. The clipboard is `/run/altos-clip` (root 0600, gone at power off; never commit or print it). Paste reads it only if it is
+  a regular file of root's that nobody else can write, at most 16 KB, no symlink, and types it into the program: control,
+  invisible and direction characters are dropped; a program that asked for bracketed paste (Claude) gets the lines between the paste
+  marks, anything else (shell, Texts, Contacts) gets one line with newlines and tabs as spaces, so a paste never runs a command or
+  sends a text. Selection and bar are never drawn locked, on another page, in a call or with the screen off; the lock, screen off,
+  a page change and hiding the keyboard drop them. From a root shell, `printf %s TEXT > /run/altos-clip` puts TEXT on the clipboard.
 - Test build flags: see `tools/uitest.sh`. Do not name a test variable `fails`: the program has one, and C merges them.
 
 - The home screen and settings are drawn only when `ui == 0` and act only on release of a touch that began after the last
