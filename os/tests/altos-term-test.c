@@ -33,7 +33,7 @@ static void item(int i){int x,y,w,h;box(page,i,&x,&y,&w,&h);T[0].x=x+w/2;T[0].y=
 static void bar(void){T[0].x=100;T[0].y=20;tdown(&T[0]);tup(&T[0]);}
 static void dn(int s,int c){find(c,&T[s].x,&T[s].y);tdown(&T[s]);}
 static void tap(int c){dn(0,c);tup(&T[0]);}
-#define CK0(n,c) do{int o_=!!(c);printf("%s %s\n",o_?"ok  ":"FAIL",n);if(!o_)tfail++;}while(0)
+#define CK0(n,c) do{int ck_=!!(c);printf("%s %s\n",ck_?"ok  ":"FAIL",n);if(!ck_)tfail++;}while(0)
 static uint8_t *snap(void){uint8_t*p=malloc((size_t)ST*H);memcpy(p,fb,(size_t)ST*H);return p;}
 /* pixels of the logo's purple (not the accent colour of tiles or text) in a box */
 static int purple(int x0,int y0,int x1,int y1){int n=0;for(int y=y0;y<y1;y++)for(int x=x0;x<x1;x++){uint32_t d=((uint32_t*)(fb+(size_t)y*ST))[x];int r=d>>v.red.offset&255,g=d>>v.green.offset&255,b=d>>v.blue.offset&255;if(b>200&&r>120&&g<170&&b-g>120)n++;}return n;}
@@ -68,7 +68,7 @@ dn(0,' ');dn(1,'a');T[0].x+=90;tmove(&T[0]);tup(&T[1]);tup(&T[0]);expect("space 
 tap(K_SYM);shot("sym.png");tap(' ');tap(K_ENT);tap('{');expect("sym"," \r{");tap(K_PGUP);expect("pgup","\033[5~");tap(K_SYM);
 tap(K_HIDE);printf("hidden rows %d\n",ROWS);shot("hidden.png");T[0].x=500;T[0].y=1900;tdown(&T[0]);T[0].y-=200;tmove(&T[0]);tup(&T[0]);printf("%s drag keeps hidden\n",hidden?"ok  ":(tfail++,"FAIL"));tdown(&T[0]);tup(&T[0]);printf("%s tap shows, rows %d\n",!hidden?"ok  ":(tfail++,"FAIL"),ROWS);tap('z');expect("after hide","z");shot("back.png");
 
-#define CK(n,c) do{int o_=!!(c);printf("%s %s\n",o_?"ok  ":"FAIL",n);if(!o_)tfail++;}while(0)
+#define CK(n,c) do{int ck_=!!(c);printf("%s %s\n",ck_?"ok  ":"FAIL",n);if(!ck_)tfail++;}while(0)
 #define NOINPUT(n) do{char b_[99];CK(n,read(pp[0],b_,99)<=0);}while(0)
 /* phone-style keyboard */
 {int gl=1;const uint32_t need[]={0x21e7,0x21ea,0x232b,0x2190,0x2191,0x2192,0x2193,0x20ac,0xa3,0x2022,0x203a,0x273b,0x2709,0x25b6,0x2699,0x260e,0x2637,0xb7};for(unsigned i=0;i<sizeof need/sizeof*need;i++){FT_UInt g;pick(need[i],&g);if(!g||g==FT_Get_Char_Index(face[0],0xFFFD)){printf("   missing glyph %x\n",need[i]);gl=0;}}CK("every symbol on the keys and tiles has a glyph",gl);}
