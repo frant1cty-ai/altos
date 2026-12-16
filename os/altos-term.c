@@ -241,10 +241,12 @@ static int pbefore(VTermPos a, VTermPos b) { return a.row < b.row || (a.row == b
 static int insel(int r, int c) { if (selon != 1) return 0; VTermPos a = pbefore(sb, sa) ? sb : sa, b = pbefore(sb, sa) ? sa : sb, p = {r, c};
   return !pbefore(p, a) && !pbefore(b, p); }
 static int underbar(int r, int c, int n) { return selbar && TOPY + (r + 1) * CH > bary && TOPY + r * CH < bary + BARH && x0() + (c + n) * CW > barx && x0() + c * CW < barx + barw; } /* n cells wide */
+static int tshown(void);
 static void cell(int row, int col) {
   if (pshow || vfull) return; /* under the photo or the full-screen picture */
   if (vshow && TOPY + row * CH < TOPY + VH) return; /* under the picture */
   if (ui || page != PG_APP || cs) return; /* nothing from the terminal may show on the lock screen, home, settings or a call */
+  if (tshown()) return; /* under Texts' own picture */
   VTermScreenCell c; VTermPos p = {row, col};
   if (!vterm_screen_get_cell(vs, p, &c)) return;
   if (underbar(row, col, c.width > 1 ? c.width : 1)) return; /* the copy and paste bar covers it (a wide character, a part of it) */
@@ -300,6 +302,7 @@ static void present(void) { /* show the finished frame in fb (see fb above) */
 static void light(int n) { int d = open("/sys/class/leds/lcd-backlight/brightness", O_WRONLY | O_CLOEXEC); if (d >= 0) { dprintf(d, "%d", n); close(d); } }
 static long now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 #include "altos-gfx.h" /* AltOS 2.0: anti-aliased shapes, frosted glass, line icons, Inter text */
+#include "altos-tframe.h" /* Texts draws its own screens: see "---- Texts frames" */
 /* ---- wallpaper: only behind the home screen and the lock screen (never under the terminal, a call or a PIN change).
    The built in ones are drawn here. "Photo" is WALL_FILE, made by altos-wallpaper from a picture decoded in the photo jail;
    it is checked like a photo (root, 0600, exact size) and darkened so white text stays readable. ---- */
@@ -559,10 +562,11 @@ static void unpop(struct touch *t) {
 }
 static void status(int force), redraw(void), saveui(void), setpage(int p), banner(void);
 static void vheat(int hot), vblock(void), vallow(void), vend(void), vredraw(void);
+static void tgeom(void);
 static void relayout(int h) {
   selclear(); hidden = h; KBY = h ? H : H - kbh(); ROWS = (KBY - TOPY) / CH;
   struct winsize ws = {.ws_row = ROWS, .ws_col = COLS, .ws_xpixel = W, .ws_ypixel = KBY};
-  vshow = 0; vterm_set_size(vt, ROWS, COLS); ioctl(pty_fd, TIOCSWINSZ, &ws); redraw();
+  vshow = 0; vterm_set_size(vt, ROWS, COLS); ioctl(pty_fd, TIOCSWINSZ, &ws); tgeom(); redraw();
 }
 /* ---- settings, status line, sleep and PIN lock ---- */
 static int rdint(const char *f, int def) { char b[32]; int d = open(f, O_RDONLY | O_CLOEXEC), n; if (d < 0) return def; n = read(d, b, 31); close(d); if (n <= 0) return def; b[n] = 0; return atoi(b); }
@@ -742,6 +746,63 @@ static int idle(void) { /* sleep timer; returns the longest the poll may wait */
   if (left <= 0) { dimmed = 0; setpower(0); return 5000; }
   if (left <= 8000) { if (!dimmed) { light(bright < 20 ? bright : bright / 4 > 10 ? bright / 4 : 10); dimmed = 1; } } else if (dimmed) { light(bright); dimmed = 0; }
   long w = left > 8000 ? left - 8000 : left; return w < 5000 ? (w < 20 ? 20 : (int)w) : 5000;
+}
+/* ---- Texts frames (altos-tframe.h): altos-texts draws its screens in pixels and hands them over a memfd. They are shown in
+   the page area only while Texts is the app on screen: the app page, unlocked, screen on, no call, no photo or picture, and
+   Texts (or Contacts) the last app opened from home. Meanwhile no terminal cell is drawn there and a long press selects
+   nothing. Touches still reach Texts as before (mouse reports in cells). Only root may connect. ---- */
+static int tsrv = -1, tcl = -1, tsel, tgot, th_; static uint8_t *tmem; /* tgot: a frame has come and no TF_HIDE since */
+static void redraw(void);
+static int tshown(void) { return tcl >= 0 && tmem && tgot && tsel && !ui && on && page == PG_APP && !cs && !pshow && !vfull && !vshow; }
+static void tsend(uint32_t type, uint32_t a, uint32_t b, int fd) {
+  struct tfmsg m = {TF_MAGIC, type, a, b}; struct iovec io = {&m, sizeof m}; char cb[CMSG_SPACE(sizeof(int))]; struct msghdr h = {.msg_iov = &io, .msg_iovlen = 1};
+  if (fd >= 0) { memset(cb, 0, sizeof cb); h.msg_control = cb; h.msg_controllen = sizeof cb; struct cmsghdr *c = CMSG_FIRSTHDR(&h); c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS; c->cmsg_len = CMSG_LEN(sizeof(int)); memcpy(CMSG_DATA(c), &fd, sizeof fd); }
+  if (tcl >= 0) sendmsg(tcl, &h, MSG_DONTWAIT | MSG_NOSIGNAL); }
+static void tblit(void) { /* the frame into the page area, converted to the screen's pixel format */
+  int h = KBY - TOPY, n = th_ < h ? th_ : h; uint32_t al = v.transp.length ? 255u << v.transp.offset : 0;
+  for (int y = 0; y < h; y++) { uint32_t *d = (uint32_t *)(fb + (size_t)(TOPY + y) * ST);
+    if (y >= n) { for (int x = 0; x < W; x++) d[x] = px(20, 20, 19); continue; }
+    const uint8_t *q = tmem + (size_t)y * TF_W * 4; for (int x = 0; x < W && x < TF_W; x++) d[x] = (uint32_t)q[4 * x] << v.red.offset | (uint32_t)q[4 * x + 1] << v.green.offset | (uint32_t)q[4 * x + 2] << v.blue.offset | al; }
+  dirty = 1; }
+static void tgeom(void) { if (tcl >= 0 && tmem) tsend(TF_GEOM, TOPY, KBY - TOPY, -1); }
+static void tbg(void) { /* the dimmed wallpaper and its blur, R G B X, sealed read-only */
+  wmake(); int ok = wall && wok && wcall && wcblur, m = ok ? memfd_create("altos-tbg", MFD_CLOEXEC | MFD_ALLOW_SEALING) : -1; uint8_t *p = MAP_FAILED;
+  if (m >= 0 && !ftruncate(m, TF_BGSIZE)) p = mmap(0, TF_BGSIZE, PROT_READ | PROT_WRITE, MAP_SHARED, m, 0);
+  if (p == MAP_FAILED) { if (m >= 0) close(m); tsend(TF_BG, 0, 0, -1); return; }
+  for (int k = 0; k < 2; k++) { const uint32_t *a = k ? wcblur : wcall; uint8_t *d = p + k * TF_SIZE;
+    for (int y = 0; y < H && y < TF_HMAX; y++) for (int x = 0; x < W && x < TF_W; x++) { uint32_t c = a[(size_t)y * W + x]; uint8_t *o = d + ((size_t)y * TF_W + x) * 4; o[0] = c >> v.red.offset; o[1] = c >> v.green.offset; o[2] = c >> v.blue.offset; o[3] = 255; } }
+  munmap(p, TF_BGSIZE); fcntl(m, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL); tsend(TF_BG, 1, 0, m); close(m); }
+static void tdrop(void) { int was = tshown(); if (tcl >= 0) close(tcl); tcl = -1; if (tmem) munmap(tmem, TF_SIZE); tmem = 0; tgot = 0; if (was) redraw(); }
+static void tinit(void) {
+  int s_ = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0); struct sockaddr_un a = {.sun_family = AF_UNIX}; snprintf(a.sun_path, sizeof a.sun_path, "%s", TF_SOCK);
+  if (s_ < 0) return; unlink(TF_SOCK); mode_t um = umask(077);
+  if (bind(s_, (void *)&a, sizeof a) || chmod(TF_SOCK, 0600) || listen(s_, 2)) { close(s_); s_ = -1; } umask(um); tsrv = s_; }
+static void taccept(void) { /* a new Texts replaces an old one */
+  int c = accept4(tsrv, 0, 0, SOCK_CLOEXEC | SOCK_NONBLOCK); if (c < 0) return;
+  struct ucred u; socklen_t ul = sizeof u; if (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &u, &ul) || u.uid != 0) { close(c); return; }
+  tdrop(); tcl = c; }
+static void tread(void) {
+  for (int i = 0; i < 16 && tcl >= 0; i++) {
+    struct tfmsg m; char cb[CMSG_SPACE(sizeof(int) * 4)]; struct iovec io = {&m, sizeof m}; struct msghdr h = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = cb, .msg_controllen = sizeof cb};
+    ssize_t n = recvmsg(tcl, &h, MSG_DONTWAIT | MSG_CMSG_CLOEXEC); int fd = -1;
+    if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(&h); n > 0 && c; c = CMSG_NXTHDR(&h, c)) if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS)
+      for (size_t k = 0; k < (c->cmsg_len - CMSG_LEN(0)) / sizeof(int); k++) { int f; memcpy(&f, CMSG_DATA(c) + k * sizeof(int), sizeof f); if (fd < 0) fd = f; else close(f); }
+    if (n != sizeof m || m.magic != TF_MAGIC || (h.msg_flags & (MSG_TRUNC | MSG_CTRUNC))) { if (fd >= 0) close(fd); tdrop(); return; }
+    if (m.type == TF_HELLO && !tmem && fd >= 0) {
+      struct stat st; int seals = fcntl(fd, F_GET_SEALS); uint8_t *p = MAP_FAILED;
+      if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size == (off_t)TF_SIZE && seals >= 0 && (seals & (F_SEAL_SHRINK | F_SEAL_GROW)) == (F_SEAL_SHRINK | F_SEAL_GROW))
+        p = mmap(0, TF_SIZE, PROT_READ, MAP_SHARED, fd, 0);
+      close(fd); if (p == MAP_FAILED) { tdrop(); return; }
+      tmem = p; tgeom(); tbg(); continue; }
+    if (fd >= 0) close(fd);
+    if (!tmem) { tdrop(); return; } /* nothing but HELLO first */
+    if (m.type == TF_FRAME) { th_ = m.a > TF_HMAX ? TF_HMAX : m.a; int was = tshown(); tgot = 1;
+      if (tshown()) { if (!was) { bgfill(0, TOPY, W, KBY - TOPY); } tblit(); drawkb(); }
+      tsend(TF_DONE, 0, 0, -1); continue; }
+    if (m.type == TF_HIDE) { int was = tshown(); tgot = 0; if (was) redraw(); continue; }
+    tdrop(); return;
+  }
 }
 /* ---- photos: altos-texts decodes a picture message in a jail (altos-photo, uid 5003) and renames the result to
    PHOTO_DIR/PHOTO_NAME: "AP01", width, height (uint32, little endian), then RGBX rows. It is shown only on the app page,
@@ -1059,7 +1120,7 @@ static void drawnumber(void) {
 static void phact(int i) { /* a released tap on the phone page */
   if (i < 12) { size_t l = strlen(dnum); if (l < sizeof dnum - 1) { dnum[l] = "123456789*0#"[i]; dnum[l + 1] = 0; } pmsg[0] = 0; drawphitem(i, 0); drawnumber(); return; }
   if (i == P_DEL) { size_t l = strlen(dnum); if (l) dnum[l - 1] = 0; pmsg[0] = 0; drawnumber(); return; }
-  if (i == P_CONT) { drawphitem(i, 0); setpage(PG_APP); OPEN_CONTACTS(); return; }
+  if (i == P_CONT) { drawphitem(i, 0); tsel = 1; setpage(PG_APP); OPEN_CONTACTS(); return; }
   if (i == P_CALL) {
     if (isemerg(dnum)) strcpy(pmsg, "AltOS can't call emergency numbers yet. Use another phone.");
     else if (!dialable(dnum)) strcpy(pmsg, "Enter the full number, with the area code");
@@ -1366,6 +1427,7 @@ static void redraw(void) {
   if (page == PG_APP && vfull) { rect(0, 0, W, H, 0, 0, 0); vexiticon(); dirty = 1; return; } /* the next frame fills it */
   if (page == PG_HOME || page == PG_PHONE) wmake(); bgfill(0, 0, W, H); status(1);
   if (page == PG_APP && pshow) pdraw();
+  else if (page == PG_APP && tshown()) { tblit(); drawkb(); }
   else if (page == PG_APP) { VTermRect all = {0, ROWS, 0, COLS}; vterm_screen_flush_damage(vs); damage(all, 0); drawkb(); barpaint(); }
   else if (page == PG_PHONE) { for (int i = 0; i < P_N; i++) drawphitem(i, 0); drawnumber(); }
   else if (page == PG_CHEAT) { utext("Cheat sheet", 60, 150, 60, 240, 238, 230, 20, 20, 19, 1); logo(W - 60 - logow(120), 90, 120); cdraw(); }
@@ -1381,12 +1443,13 @@ static void setpage(int p) {
   offt = 0; page = p; dropt(); shift = ctrl = alt = 0; sym = 0; redraw(); vallow();
 }
 static void bright_at(int x) { int b = 10 + (x - SLX) * 245 / (W - 80 - SLX); bright = b < 10 ? 10 : b > 255 ? 255 : b; if (on) light(bright); drawitem(S_BRIGHT, 1); }
-static void opentexts(void) { if (vsock >= 0) vsend(V_STOP, 0); bannert = 0; setpage(PG_APP); OPEN_TEXTS(); } /* the picture would cover it */
+static void opentexts(void) { if (vsock >= 0) vsend(V_STOP, 0); bannert = 0; tsel = 1; setpage(PG_APP); OPEN_TEXTS(); } /* the picture would cover it */
 static void act(int i) {
   if (page == PG_PHONE) { phact(i); return; }
   int home = page == PG_HOME, off = home ? A_OFF : S_OFF;
   if (i != off && offt) { offt = 0; drawitem(off, 0); }
   if (i == off) { drawitem(i, 0); poweroff_tap(); return; }
+  if (home && i != A_TEXTS && i < NT) tsel = 0; /* another app: Texts' picture stays hidden until Texts is opened again */
   if (home) switch (i) {
     case A_CLAUDE: setpage(PG_APP); OPEN_APP("tmux select-window -t main:0 2>/dev/null || exec tmux new-window -t main:0 /usr/bin/altos-session"); return;
     case A_TEXTS: opentexts(); return;
@@ -1639,7 +1702,7 @@ static void tup(struct touch *t) {
 }
 static int ttick(void) { /* long press and key repeat; returns the poll timeout */
   int to = seltick(); long n = now();
-  for (int i = 0; i < 10; i++) { struct touch *t = &T[i]; if (!t->down || t->text != 1 || t->moved || t->done) continue; /* a still finger on the text */
+  for (int i = 0; i < 10; i++) { struct touch *t = &T[i]; if (!t->down || t->text != 1 || t->moved || t->done || tshown()) continue; /* a still finger on the text (not on Texts' picture) */
     if (to < 0 || to > 20) to = 20; if (n - t->t > LONG_MS) selstart(t); }
   for (int i = 0; i < 10; i++) { struct touch *t = &T[i]; if (!t->down || !t->k) continue;
     if (repeats(t->k)) { to = 20; if (n - t->t > REP_MS) { press(t->k); if (!t->k) continue; t->t = n - REP_MS + 50; } }
@@ -1678,14 +1741,14 @@ int main(int argc, char **argv) {
   fprintf(stderr, "altos-term %dx%d cells, touch fd %d, power fd %d\n", COLS, ROWS, tfd, pfd);
   vterm_screen_reset(vs, 1);
   pino = inotify_init1(IN_NONBLOCK | IN_CLOEXEC); if (pino >= 0 && inotify_add_watch(pino, PHOTO_DIR, IN_MOVED_TO | IN_ONLYDIR) < 0) { close(pino); pino = -1; }
-  uload(0); UNREAD_INIT(); fails = rdint(FAIL_FILE, 0); if (fails < 0) fails = 99; penalty(); redraw(); lock(); /* start locked if a PIN is set */
+  tinit(); uload(0); UNREAD_INIT(); fails = rdint(FAIL_FILE, 0); if (fails < 0) fails = 99; penalty(); redraw(); lock(); /* start locked if a PIN is set */
   ioctl(fbd, FBIOBLANK, FB_BLANK_UNBLANK); light(bright); last_in = now(); long nextst = 0;
   int slot = 0, tid[10]; for (int i = 0; i < 10; i++) tid[i] = -1;
   while (!quit) {
     long wait = 16 - (now() - lastpres); /* at most one frame a refresh (60 Hz): a page is never written while it may still be shown */
     if (dirty && on && wait <= 0) present();
     phconnect();
-    struct pollfd p[7] = {{pty_fd, POLLIN, 0}, {tfd, POLLIN, 0}, {pfd, POLLIN, 0}, {vsock, POLLIN, 0}, {gfd, POLLIN, 0}, {phfd, POLLIN, 0}, {pino, POLLIN, 0}};
+    struct pollfd p[9] = {{pty_fd, POLLIN, 0}, {tfd, POLLIN, 0}, {pfd, POLLIN, 0}, {vsock, POLLIN, 0}, {gfd, POLLIN, 0}, {phfd, POLLIN, 0}, {pino, POLLIN, 0}, {tsrv, POLLIN, 0}, {tcl, POLLIN, 0}};
     int a = ttick(), b_ = idle(); if (a < 0 || b_ < a) a = b_;
     offtick(); if (offt && a > 200) a = 200;
     voltick(); if (volshow && (a < 0 || a > 100)) a = 100;
@@ -1694,7 +1757,9 @@ int main(int argc, char **argv) {
     mtick(); if (msync_until && (a < 0 || a > 1000)) a = 1000;
     if (dirty && on && (a < 0 || a > wait)) a = wait > 0 ? wait : 0;
     if (phfd < 0 && (a < 0 || a > 5000)) a = 5000;
-    if (poll(p, 7, a) < 0) { if (errno != EINTR) break; continue; }
+    if (poll(p, 9, a) < 0) { if (errno != EINTR) break; continue; }
+    if (tsrv >= 0 && p[7].revents) taccept();
+    if (p[8].fd >= 0 && p[8].fd == tcl && p[8].revents) tread();
     if (on && now() >= nextst) { status(0); nextst = now() + 5000; }
     if (p[3].fd >= 0 && p[3].fd == vsock && p[3].revents) vread();
     if (p[5].fd >= 0 && p[5].fd == phfd && p[5].revents) phread();
