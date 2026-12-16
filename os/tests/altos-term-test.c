@@ -29,7 +29,7 @@ static int nalert, alevel, ncont;
 static void shot(const char *n){FILE*f=fopen(n,"wb");png_structp p=png_create_write_struct(PNG_LIBPNG_VER_STRING,0,0,0);png_infop i=png_create_info_struct(p);png_init_io(p,f);png_set_IHDR(p,i,W,H,8,6,0,0,0);png_write_info(p,i);for(int y=0;y<H;y++)png_write_row(p,fb+y*ST);png_write_end(p,i);fclose(f);}
 static int pp[2],tfail; static void expect(const char*n,const char*w){char b[200];int k=read(pp[0],b,199);if(k<0)k=0;b[k]=0;int ok=!strcmp(b,w);printf("%s %s",ok?"ok  ":"FAIL",n);if(!ok){tfail++;printf(" got:");for(int i=0;i<k;i++)printf(" %02x",b[i]);}puts("");}
 static int find(int c,int*x,int*y){for(int r=first();r<nrow();r++){int tot,n=rowlen(r,&tot),a=0;for(int i=0;i<n;i++){int w=K(r,i)->w;if(K(r,i)->c==c){*x=W*(2*a+w)/(2*tot);*y=rowy(r)+rh(r)/2;return 1;}a+=w;}}printf("FAIL nokey %d\n",c);tfail++;return 0;}
-static void item(int i){int x,y,w,h;box(page,i,&x,&y,&w,&h);T[0].x=x+w/2;T[0].y=y+h/2;tdown(&T[0]);tup(&T[0]);}
+static void item(int i){int x,y,w,h;if(!box(page,i,&x,&y,&w,&h)){printf("FAIL item %d is not on page %d\n",i,page);tfail++;return;}T[0].x=x+w/2;T[0].y=y+h/2;tdown(&T[0]);tup(&T[0]);}
 static void bar(void){T[0].x=100;T[0].y=20;tdown(&T[0]);tup(&T[0]);}
 static void dn(int s,int c){find(c,&T[s].x,&T[s].y);tdown(&T[s]);}
 static void tap(int c){dn(0,c);tup(&T[0]);}
@@ -105,7 +105,7 @@ item(A_CLAUDE);CK("Claude selects window 0",page==PG_APP&&strstr(lastapp,"main:0
 {int x,y,w,h;box(PG_HOME,A_CHEAT,&x,&y,&w,&h);CK("the logo is the Cheat sheet tile's icon, in white like the others",!purple(x,y,x+w,y+h)&&lit(x+w/2-40,y+20,x+w/2+40,y+160)>2500);{int n=0;for(int yy=y+20;yy<y+160;yy++)for(int xx=x+w/2-40;xx<x+w/2+40;xx++){uint32_t d=((uint32_t*)(fb+(size_t)yy*ST))[xx];if((d&255)>200&&(d>>8&255)>200&&(d>>16&255)>190)n++;}CK("its pixels are white",n>600);}CK("and not on the other tiles",!purple(60,590,520,770)&&!purple(560,1200,1020,1380));
  int ok=1;for(int i=0;i<NT;i++)if(!strcmp(tname[i],"Wi-Fi"))ok=0;CK("no Wi-Fi tile on home",ok&&!strcmp(tname[A_CHEAT],"Cheat sheet"));}
 rename("./cheat.md","./cheat.md.real");napp=0;item(A_CHEAT);CK("Cheat sheet opens its page, no window",page==PG_CHEAT&&!napp);CK("a missing file says where it goes",ncl>0&&ncl<4&&lit(0,CY0,W,CY0+3*CH)>200);bar();
-rename("./cheat.md.real","./cheat.md");item(A_CHEAT);shot("cheat.png");CK("the cheat sheet is read",ncl>crows());CK("the logo by its title",purple(W-260,80,W-40,220)>300);NOINPUT("the cheat sheet sends nothing");
+rename("./cheat.md.real","./cheat.md");setpage(PG_HOME);item(A_CHEAT);shot("cheat.png");CK("the cheat sheet is read",ncl>crows());CK("the logo by its title",purple(W-260,80,W-40,220)>300);NOINPUT("the cheat sheet sends nothing");
 {int ok=1,code=0,head=0,hdr=0,mark=0;for(int i=0;i<ncl;i++){if(cl[i].n>cwid())ok=0;char b[CMAXW*4+1];int k=0;for(int j=0;j<cl[i].n;j++){uint32_t c=cl[i].c[j];b[k++]=c<128?(char)c:'?';if(c<32||c==0xfe0f)mark++;}b[k]=0;
   if(strstr(b,"`")||strstr(b,"**")||strstr(b,"|---"))mark++;if(strstr(b,"What it does"))hdr++;if(cl[i].k==CK_CODE&&strstr(b,"sh tools/ssh.sh"))code++;if(cl[i].k==CK_HEAD&&strstr(b,"Logs"))head++;}
  CK("every line fits the screen",ok);CK("commands are code lines, headings are headings",code>0&&head==1);CK("no table headers, backticks, bold marks or selectors",!hdr&&!mark);}
@@ -113,7 +113,7 @@ rename("./cheat.md.real","./cheat.md");item(A_CHEAT);shot("cheat.png");CK("the c
  tdown(&T[0]);T[0].y+=CH*30;tmove(&T[0]);tup(&T[0]);CK("and back down to the top, no further",ctop==0);cscroll(100000);CK("the end stops with the last line on screen",ctop==ncl-crows());cscroll(-100000);CK("the top too",ctop==0);NOINPUT("scrolling sends nothing");}
 {int x,y,w,h;box(PG_HOME,A_SET,&x,&y,&w,&h);T[0].x=x+w/2;T[0].y=y+h/2;tdown(&T[0]);tup(&T[0]);CK("a tap where a home tile was does nothing on the cheat sheet",page==PG_CHEAT&&!napp);}
 ui=1;drawpin();{uint8_t*a=snap();cscroll(5);cdraw();uint8_t*b=snap();CK("never drawn or scrolled while locked",!memcmp(a,b,(size_t)ST*H)&&ctop==0);free(a);free(b);}leave();CK("unlocks back to the cheat sheet",page==PG_CHEAT);
-{rename("./cheat.md","./cheat.md.real");FILE*f=fopen("./cheat.md","w");for(int i=0;i<3000;i++){fputs(i%7?"| `":"## ",f);for(int j=0;j<i%1500;j++)fputc("ab |`*\\\x01\xe2\x80\xae\xff "[j%14],f);fputs(i%3?" | x |\n":"\n```\n",f);}fclose(f);item(A_CHEAT);int ok=1;for(int i=0;i<ncl;i++){if(cl[i].n>cwid())ok=0;for(int j=0;j<cl[i].n;j++)if(cl[i].c[j]<32||cl[i].c[j]==0x202e)ok=0;}
+{rename("./cheat.md","./cheat.md.real");FILE*f=fopen("./cheat.md","w");for(int i=0;i<3000;i++){fputs(i%7?"| `":"## ",f);for(int j=0;j<i%1500;j++)fputc("ab |`*\\\x01\xe2\x80\xae\xff "[j%14],f);fputs(i%3?" | x |\n":"\n```\n",f);}fclose(f);setpage(PG_HOME);item(A_CHEAT);int ok=1;for(int i=0;i<ncl;i++){if(cl[i].n>cwid())ok=0;for(int j=0;j<cl[i].n;j++)if(cl[i].c[j]<32||cl[i].c[j]==0x202e)ok=0;}
  cscroll(100000);cscroll(-7);CK("a hostile file stays in bounds",ok&&ncl<=CMAXL&&page==PG_CHEAT);rename("./cheat.md.real","./cheat.md");}
 bar();CK("Home from the cheat sheet",page==PG_HOME);
 /* Spotify */
