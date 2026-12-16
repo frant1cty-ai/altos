@@ -9,8 +9,8 @@ fake = D + '/fakeaudio'
 ringfake = D + '/fakering'
 open(ringfake, 'w').write('#!/bin/sh\necho "ring $1" >> %s/ring.log\ntrap \'echo "ring stopped" >> %s/ring.log; exit 0\' TERM\nwhile :; do sleep 0.1; done\n' % (D, D)); os.chmod(ringfake, 0o755)
 open(D + '/ui.conf', 'w').write('200 2 0 1 9\n')
-open(fake, 'w').write('#!/bin/sh\necho "$*" >> %s/audio.log\n[ "$1" = mute ] && exit 0\ntrap \'echo stopped >> %s/audio.log; exit 0\' TERM\nwhile :; do sleep 0.1; done\n' % (D, D)); os.chmod(fake, 0o755)
-for f in ('audio.log', 'calls', 'missed', 'ring.log'):
+open(fake, 'w').write('#!/bin/sh\necho "$*" >> %s/audio.log\n[ "$1" = mute ] && exit 0\ncase "$*" in *speaker*) [ -e %s/spkfail ] && exit 1;; esac\ntrap \'echo stopped >> %s/audio.log; exit 0\' TERM\nwhile :; do sleep 0.1; done\n' % (D, D, D)); os.chmod(fake, 0o755)
+for f in ('audio.log', 'calls', 'missed', 'ring.log', 'spkfail'):
     try: os.unlink(D + '/' + f)
     except FileNotFoundError: pass
 subprocess.check_call(['gcc', '-O1', '-g', '-Wall', '-Wno-misleading-indentation', '-fsanitize=address,undefined', '-DTEST_FD=3', '-DTEST_NAS_FD=4', '-DSIG_EVERY=1', '-DTEST_PORT=1',
@@ -124,11 +124,28 @@ ind([(1, 5, 1, 3)], [(1, b'6045551234')]); serve(0.5); ind([(1, 3, 1, 3)], [(1, 
 log = open(D + '/audio.log').read() if os.path.exists(D + '/audio.log') else ''
 ck('mic' in log, 'connected: call audio switched on')
 cmd('MUTE on'); serve(0.5); log = open(D + '/audio.log').read(); ck('mute on' in log, 'mute switches the microphone off')
+def starts(): return [l for l in open(D + '/audio.log').read().splitlines() if l.startswith('mic')]
+def lastp():  # the newest P line the service sent
+    drain(); cmd('LIST'); s = snap(); return s.split('\n')[0] if s else ''
+n0 = len(starts()); cmd('SPEAKER on'); serve(1)
+st = starts(); ck(len(st) == n0 + 1 and st[-1] == 'mic speaker muted', 'speaker on: call audio restarted on the speaker, still muted')
+ck(open(D + '/audio.log').read().count('stopped') >= 1, 'speaker on: the earpiece audio was stopped first')
+ck(lastp() == 'P 0 1 1', 'speaker on is reported (P missed muted speaker)')
+cmd('SPEAKER on'); serve(0.5); ck(len(starts()) == n0 + 1, 'speaker on twice: no second restart')
+cmd('MUTE off'); serve(0.5); cmd('SPEAKER off'); serve(1)
+st = starts(); ck(st[-1] == 'mic', 'speaker off: back on the earpiece, unmuted as set')
+ck(lastp() == 'P 0 0 0', 'speaker off is reported')
+open(D + '/spkfail', 'w').close(); cmd('SPEAKER on'); serve(2.5)
+st = starts(); ck(st[-1] == 'mic', 'speaker route fails: falls back to the earpiece')
+ck(lastp() == 'P 0 0 0', 'and reports the earpiece')
+os.unlink(D + '/spkfail'); cmd('SPEAKER on'); serve(1); ck(starts()[-1] == 'mic speaker', 'speaker on again after a failure')
 drain(); cmd('END'); got = serve(2, 0x21); e = [g for g in got if g[1] == 0x21]
 ck(e and e[0][2].get(1) == b'\x01', 'end sends the call id')
 if e: resp(e[0][0], 0x21)
 ind([(1, 9, 1, 3)], [(1, b'6045551234')]); state['calls'] = []; state['nums'] = []; serve(1.5)
 log = open(D + '/audio.log').read(); ck(log.strip().endswith('stopped'), 'ended: call audio switched off')
+ck(lastp().startswith('P 0 ') and lastp().endswith(' 0'), 'ended: speaker resets, the next call starts on the earpiece')
+drain(); cmd('SPEAKER on'); e = snap(1); ck(e and e.startswith('E ') and 'No call' in e, 'speaker without a call is refused')
 cl = open(D + '/calls').read() if os.path.exists(D + '/calls') else ''; ck(' out 1 ' in cl and '6045551234' in cl, 'call logged')
 
 # incoming, declined -> missed; number from the network is cleaned

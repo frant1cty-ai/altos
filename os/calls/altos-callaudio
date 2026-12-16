@@ -1,6 +1,9 @@
 #!/bin/sh
-# altos-callaudio [mic] : call audio through the earpiece for the current call, until stopped (SIGTERM).
-# Without "mic" the microphone input stays switched off (the other end hears silence). Everything is switched off on exit.
+# altos-callaudio [mic] [speaker] [muted] : call audio for the current call, until stopped (SIGTERM).
+# Earpiece by default; "speaker" sends it to the loudspeaker (the AW881xx amplifier on SEC_MI2S_RX) instead, with the
+# microphone turned down because no echo cancelling (ACDB) is loaded. Without "mic" the microphone path is not set up (the
+# other end hears silence); "muted" sets it up but leaves it switched off ("mute off" turns it on). Everything is switched
+# off on exit. altos-phoned restarts this script to switch between earpiece and speaker.
 A=/opt/altos-audio; B=$A/callpcm
 am() { ALSA_CONFIG_DIR=$A/root/usr/share/alsa ALSA_CONFIG_PATH=$A/root/usr/share/alsa/alsa.conf $A/root/lib/ld-musl-aarch64.so.1 --library-path $A/root/usr/lib:$A/root/lib $A/root/usr/bin/amixer -D hw:0 -q cset name="$1" "$2"; }
 PF=/run/altos-callaudio.pid
@@ -11,15 +14,25 @@ fi
 [ -e /proc/asound/card0 ] || { echo "no sound card"; exit 1; }
 grep -q RUNNING /proc/asound/card0/pcm0p/sub0/status 2>/dev/null && { echo "other sound is playing; not starting"; exit 1; }
 off() {
-  am 'INT0_MI2S_RX_Voice Mixer VoiceMMode1' 0; am 'VoiceMMode1_Tx Mixer INT3_MI2S_TX_MMode1' 0
+  am 'INT0_MI2S_RX_Voice Mixer VoiceMMode1' 0; am 'SEC_MI2S_RX_Voice Mixer VoiceMMode1' 0; am 'VoiceMMode1_Tx Mixer INT3_MI2S_TX_MMode1' 0
   am 'ADC1_INP1 Switch' 0; am 'DEC1 MUX' ZERO; am 'IIR1 INP1 MUX' ZERO; am 'EAR_S' ZERO; am 'RDAC2 MUX' ZERO; am 'RX1 MIX1 INP1' ZERO
   echo "call audio off"
 }
 trap 'kill $P 2>/dev/null; wait $P 2>/dev/null; off; : > $PF; exit 0' TERM INT HUP
 echo $$ > $PF
-# earpiece, at Android's stock earpiece levels
-am 'RX1 MIX1 INP1' RX1; am 'RDAC2 MUX' RX1; am 'RX1 Digital Volume' 84; am 'EAR PA Gain' POS_6_DB; am 'EAR_S' Switch
-if [ "$1" = mic ]; then am 'ADC1 Volume' 6; am 'DEC1 MUX' ADC1; am 'ADC1_INP1 Switch' 1; am 'IIR1 INP1 MUX' DEC1; echo "MICROPHONE ON"; else echo "microphone off"; fi
-am 'INT0_MI2S_RX_Voice Mixer VoiceMMode1' 1; am 'VoiceMMode1_Tx Mixer INT3_MI2S_TX_MMode1' 1
+MIC=0 SPK=0 MUTED=0; for a in "$@"; do case $a in mic) MIC=1 ;; speaker) SPK=1 ;; muted) MUTED=1 ;; esac; done
+if [ $SPK = 1 ]; then
+  # loudspeaker: the same link and amplifier mode the media sound uses (set at boot by altos-audio-up); its volume is left alone
+  am 'SEC_MI2S_RX Channels' One && am 'aw881xx_mode_switch' spk && am 'SEC_MI2S_RX_Voice Mixer VoiceMMode1' 1 || { echo "no speaker route"; off; : > $PF; exit 1; }
+  echo "SPEAKER"; G=3 # microphone level on speaker: lower than the earpiece's 6, against echo
+else
+  # earpiece, at Android's stock earpiece levels
+  am 'RX1 MIX1 INP1' RX1; am 'RDAC2 MUX' RX1; am 'RX1 Digital Volume' 84; am 'EAR PA Gain' POS_6_DB; am 'EAR_S' Switch
+  am 'INT0_MI2S_RX_Voice Mixer VoiceMMode1' 1; echo "EARPIECE"; G=6
+fi
+if [ $MIC = 1 ]; then am 'ADC1 Volume' $G; am 'DEC1 MUX' ADC1; am 'IIR1 INP1 MUX' DEC1
+  if [ $MUTED = 1 ]; then am 'ADC1_INP1 Switch' 0; echo "microphone muted"; else am 'ADC1_INP1 Switch' 1; echo "MICROPHONE ON"; fi
+else echo "microphone off"; fi
+am 'VoiceMMode1_Tx Mixer INT3_MI2S_TX_MMode1' 1
 ALSA_CONFIG_DIR=$A/root/usr/share/alsa ALSA_CONFIG_PATH=$A/root/usr/share/alsa/alsa.conf $A/root/lib/ld-musl-aarch64.so.1 --library-path $A/root/usr/lib:$A/root/lib $B & P=$!
 wait $P; off; : > $PF

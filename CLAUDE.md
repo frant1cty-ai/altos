@@ -102,7 +102,14 @@ one install `tools/install-signal.sh`: altos-term, altos-phoned, the cheat sheet
 - Tests on the merge: altos-term 555 checks, test_phoned 50. Backups on the phone: altos-term.good (the boot-splash build),
   .good-12h (12-hour build); altos-phoned.good (the Dec 14 gcc build; the Dec 1 copy was replaced).
 
-Open, offered but not started: speakerphone (needs Android's ACDB echo-cancel calibration), in-call keypad and call
+Written and tested here, NOT installed on the phone yet (2026-12-16), branch `speakerphone`:
+- Speakerphone: Speaker button beside Mute on the call screen (altos-term), `SPEAKER on|off` in altos-phoned (P line is now
+  `P missed muted speaker`; altos-term still reads the old 2-field line), `speaker` mode in `os/calls/altos-callaudio`
+  (`SEC_MI2S_RX_Voice Mixer VoiceMMode1`, microphone 1 at level 3). The mixer control name is from the msm routing driver, not
+  checked against the phone's `/run/altos-mixer.txt` or stock mixer_paths.xml yet. No ACDB echo cancelling: the far end may hear
+  an echo. Install: altos-term, altos-phoned, `/opt/altos-audio/altos-callaudio`, reboot. Tests: altos-term 568, test_phoned 61.
+
+Open, offered but not started: in-call keypad and call
 volume, VoLTE (needs `imsdatadaemon` / an IMS data connection; Telus may not allow the model), emergency calling (plan given,
 not approved), Spotify (written, not yet installed: see below),
 an on-screen Wi-Fi picker, removing Android's 7 leftover folders (`/apex /app-staging

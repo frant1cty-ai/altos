@@ -1,11 +1,13 @@
 /* altos-phoned: the only program that talks to the modem's voice service (QMI VOICE over QRTR). Root.
    Clients (altos-term, the `phone` command) use /run/altos-phone.sock, root only. Everything they send is checked here:
    numbers must be 10-15 digits and never an emergency or service number; answer/end only act on calls that exist.
-   Call audio (earpiece + microphone 1) is switched on only while a call is connected, by altos-callaudio.
+   Call audio (earpiece + microphone 1) is switched on only while a call is connected, by altos-callaudio. SPEAKER on|off
+   moves it to the loudspeaker and back by restarting altos-callaudio (a short gap in the sound; mute is kept). It can be
+   chosen before the call connects, falls back to the earpiece if the speaker route fails, and resets when no call is left.
    It also asks the modem's network service (QMI NAS, QRTR service 3) for the signal every SIG_EVERY seconds, and reports it
    to clients as "S BARS RAT" (bars 0-4 and LTE/3G/2G/..., "S 0 -" no service, "S -1 -" unknown) for altos-term's bar.
    Usage: altos-phoned            run the service
-          altos-phoned cli list | dial NUMBER | answer | end | mute on|off   (for testing over USB) */
+          altos-phoned cli list | dial NUMBER | answer | end | mute on|off | speaker on|off   (for testing over USB) */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -147,19 +149,21 @@ static int sig_tick(void) { /* 1 if what the bar shows changed */
 
 /* ---- calls ---- */
 struct call { int id, state, dir, mode; char num[24]; long since, start; int answered; };
-static struct call C[MAXCALL]; static int nc, missed, muted, dirty = 1, silenced; static pid_t audio, ringer;
+static struct call C[MAXCALL]; static int nc, missed, muted, spk, dirty = 1, silenced; static pid_t audio, ringer;
 enum { ST_ORIG = 1, ST_INCOMING = 2, ST_CONV = 3, ST_CCIP = 4, ST_ALERT = 5, ST_HOLD = 6, ST_WAIT = 7, ST_DISC = 8, ST_END = 9, ST_SETUP = 10 };
 static void savemissed(void) { char b[16]; int d = open(MISSED_FILE ".new", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600); if (d < 0) return; int l = snprintf(b, 16, "%d\n", missed); if (write(d, b, l) == l && !fsync(d)) rename(MISSED_FILE ".new", MISSED_FILE); close(d); }
 static void logcall(struct call *c) {
   int d = open(LOG_FILE, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600); if (d < 0) return;
   dprintf(d, "%ld %s %d %ld %s\n", (long)time(0), c->dir == 2 ? "in" : "out", c->answered, c->start ? mono() - c->start : 0, c->num[0] ? c->num : "unknown"); fsync(d); close(d);
 }
-static void audio_on(void) {
-  if (audio > 0) return; muted = 0;
+static void audio_start(void) { /* by spk and muted as they are */
+  if (audio > 0) return;
+  char *a[5] = {"altos-callaudio", "mic", 0, 0, 0}; int k = 2; if (spk) a[k++] = "speaker"; if (muted) a[k++] = "muted";
   pid_t p = fork(); if (p < 0) return;
-  if (!p) { for (int i = 3; i < 256; i++) close(i); execl(AUDIO_CMD, "altos-callaudio", "mic", (char *)0); _exit(127); }
+  if (!p) { for (int i = 3; i < 256; i++) close(i); execv(AUDIO_CMD, a); _exit(127); }
   audio = p;
 }
+static void audio_on(void) { if (audio > 0) return; muted = 0; audio_start(); }
 static void audio_off(void) { if (audio <= 0) return; kill(audio, SIGTERM); for (int i = 0; i < 50 && waitpid(audio, 0, WNOHANG) == 0; i++) usleep(100000); if (waitpid(audio, 0, WNOHANG) == 0) { kill(audio, SIGKILL); waitpid(audio, 0, 0); } audio = 0; muted = 0; }
 static void stopkid(pid_t *k) { if (*k <= 0) return; kill(*k, SIGTERM); for (int i = 0; i < 30 && waitpid(*k, 0, WNOHANG) == 0; i++) usleep(100000); if (waitpid(*k, 0, WNOHANG) == 0) { kill(*k, SIGKILL); waitpid(*k, 0, 0); } *k = 0; }
 static void ring_on(void) { /* at the volume level the user set with the volume buttons (ui.conf, 5th field), and by the
@@ -171,6 +175,10 @@ static void ring_on(void) { /* at the volume level the user set with the volume 
   char l[8]; snprintf(l, 8, "%d", lv); pid_t p = fork(); if (p < 0) return;
   if (!p) { for (int i = 3; i < 256; i++) close(i); execl(RING_CMD, "altos-ring", l, (char *)0); _exit(127); }
   ringer = p;
+}
+static void setspk(int s) {
+  if (s == spk) return; spk = s; dirty = 1;
+  if (audio > 0) { int m = muted; audio_off(); muted = m; audio_start(); }
 }
 static void setmute(int m) {
   if (audio <= 0) return; pid_t p = fork(); if (p < 0) return;
@@ -197,6 +205,7 @@ static void calls(const uint8_t *info, int il, const uint8_t *num, int nl) {
   if (!ringing) silenced = 0;
   if (ringing && !silenced) ring_on(); else stopkid(&ringer);
   if (conv) audio_on(); else audio_off();
+  if (!nc && spk) spk = 0; /* the next call starts on the earpiece */
   (void)live; dirty = 1;
 }
 static void ind(void) { if ((rx[3] | rx[4] << 8) != 0x2e) return; int il, nl; uint8_t *i = tlv(rx, rn, 1, &il), *n = tlv(rx, rn, 0x10, &nl); calls(i, il, n, nl); }
@@ -210,7 +219,7 @@ static int connect_modem(void) {
 /* ---- clients ---- */
 static int cl[MAXCLI], ls = -1;
 static void snapshot(char *b, int z) {
-  int o = snprintf(b, z, "P %d %d\nS %d %s\n", missed, muted, sbars, srat);
+  int o = snprintf(b, z, "P %d %d %d\nS %d %s\n", missed, muted, spk, sbars, srat);
   for (int i = 0; i < nc && o < z - 64; i++) o += snprintf(b + o, z - o, "C %d %d %d %d %ld %s\n", C[i].id, C[i].state, C[i].dir, C[i].mode, C[i].start ? mono() - C[i].start : -1, C[i].num[0] ? C[i].num : "-");
 }
 static void reply(int c, const char *s) { send(c, s, strlen(s), MSG_DONTWAIT | MSG_NOSIGNAL); }
@@ -234,6 +243,7 @@ static void command(int c, char *m) {
     poll_calls(); return;
   }
   if (n == 2 && !strcmp(a, "MUTE")) { setmute(!strcmp(b, "on")); return; }
+  if (n == 2 && !strcmp(a, "SPEAKER")) { if (!nc) { reply(c, "E No call\n"); return; } setspk(!strcmp(b, "on")); return; }
   if (n >= 1 && !strcmp(a, "SILENCE")) { silenced = 1; stopkid(&ringer); return; }
   if (n >= 1 && !strcmp(a, "SEEN")) { if (missed) { missed = 0; savemissed(); dirty = 1; } return; }
   reply(c, "E Unknown command\n");
@@ -247,6 +257,7 @@ static int cli(int c, char **v) {
   if (c >= 3 && !strcmp(v[2], "dial") && c >= 4) snprintf(m, 64, "DIAL %.20s", v[3]);
   else if (c >= 3 && !strcmp(v[2], "answer")) strcpy(m, "ANSWER"); else if (c >= 3 && !strcmp(v[2], "end")) strcpy(m, "END");
   else if (c >= 4 && !strcmp(v[2], "mute")) snprintf(m, 64, "MUTE %.3s", v[3]);
+  else if (c >= 4 && !strcmp(v[2], "speaker")) snprintf(m, 64, "SPEAKER %.3s", v[3]);
   send(s, m, strlen(m), 0);
   char b[1024]; for (int i = 0; i < 2; i++) { struct pollfd p = {s, POLLIN, 0}; if (poll(&p, 1, 3000) <= 0) break; int n = recv(s, b, sizeof b - 1, 0); if (n <= 0) break; b[n] = 0; fputs(b, stdout); }
   return 0;
@@ -272,6 +283,8 @@ int main(int c, char **v) {
     long t = mono();
     if (!up && t >= next) { up = !connect_modem(); if (!up) next = t + 10; else fails = 0; if (up) fprintf(stderr, "connected to the voice service on port %u\n", to.port); }
     if (up && t >= next) { if (poll_calls()) { if (++fails >= 3) { up = 0; fails = 0; nc = 0; audio_off(); dirty = 1; } } else fails = 0; next = t + (nc ? 1 : 60); }
+    if (audio > 0 && spk && waitpid(audio, 0, WNOHANG) == audio) { /* speaker call audio stopped on its own: the route failed */
+      audio = 0; if (nc) { fprintf(stderr, "speaker route failed, back to the earpiece\n"); spk = 0; dirty = 1; audio_start(); } }
     if (dirty) { char b[1024]; snapshot(b, sizeof b); for (int i = 0; i < MAXCLI; i++) if (cl[i] >= 0) reply(cl[i], b); dirty = 0; }
     if (sig_tick()) dirty = 1;
     struct pollfd p[3 + MAXCLI] = {{qs, POLLIN, 0}, {ls, POLLIN, 0}}; for (int i = 0; i < MAXCLI; i++) p[2 + i] = (struct pollfd){cl[i], POLLIN, 0};

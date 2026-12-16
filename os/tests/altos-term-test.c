@@ -333,6 +333,17 @@ SW("\033[?1000l\033[?1006l");TX(300,400);NOINPUT("no click if the program did no
  PHS("P 1 0\nC 2 3 2 3 5 6045550001\n");CK("in a call, still locked",cs==2&&ui==1);shot("incall-locked.png");
  for(int y=0;y<H;y+=45)for(int x=0;x<W;x+=45)if(NOTBTN(x,y))TX(x,y);PHNONE("in a call: other touches send nothing");CK("still locked",ui==1&&pinl==0);
  CALLTAP(2);CK("Mute",!strcmp(PHGOT(),"MUTE on"));PHS("P 1 1\nC 2 3 2 3 6 6045550001\n");CALLTAP(2);CK("Unmute",!strcmp(PHGOT(),"MUTE off"));
+ /* speaker: its own button beside Mute, lit while on; the service reports it as the P line's third field */
+ {int x2,y2,w2,h2,x4,y4,w4,h4;cbox(2,&x2,&y2,&w2,&h2);CK("Speaker button exists in a call",cbox(4,&x4,&y4,&w4,&h4));CK("Speaker and Mute do not overlap",x4>=x2+w2||x2>=x4+w4||y4>=y2+h2||y2>=y4+h4);
+  CK("Speaker is left of End's right edge and on screen",x4>=0&&x4+w4<=W&&y4+h4<=H);
+  CALLTAP(4);CK("Speaker",!strcmp(PHGOT(),"SPEAKER on"));
+  uint32_t p0=((uint32_t*)(fb+(size_t)(y4+20)*ST))[x4+w4/2];PHS("P 1 1 1\nC 2 3 2 3 7 6045550001\n");CK("speaker reported",pspk==1&&pmuted==1&&cs==2&&ui==1);
+  uint32_t p1=((uint32_t*)(fb+(size_t)(y4+20)*ST))[x4+w4/2];CK("Speaker button lights up when on",p1!=p0&&(p1&255)>200);
+  uint32_t m1=((uint32_t*)(fb+(size_t)(y2+20)*ST))[x2+w2/2];CK("Mute button lights up when muted",(m1&255)>200);shot("incall-speaker.png");
+  CALLTAP(4);CK("Speaker off",!strcmp(PHGOT(),"SPEAKER off"));PHS("P 1 0 0\nC 2 3 2 3 8 6045550001\n");
+  uint32_t p2=((uint32_t*)(fb+(size_t)(y4+20)*ST))[x4+w4/2];CK("off: Speaker button dark again",p2==p0);CK("speaker off reported",pspk==0&&pmuted==0);
+  PHS("P 1 0 7\nC 2 3 2 3 8 6045550001\n");CK("a bad speaker field is ignored",pspk==0);
+  PHS("P 1 0\nC 2 3 2 3 9 6045550001\n");CK("an older service (no speaker field) still works",pspk==0&&cs==2);}
  setpower(0);setpower(1);CK("screen off and on during a call: call screen, still locked",cs==2&&ui==1&&on);{int x_,y_,w_,h_;cbox(3,&x_,&y_,&w_,&h_);uint32_t px_=((uint32_t*)(fb+(size_t)(y_+20)*ST))[x_+w_/2];CK("and it shows the call (End button), not the PIN pad",(px_&255)>140&&((px_>>8)&255)<80);}
  CALLTAP(3);CK("End ends the call",!strcmp(PHGOT(),"END 2"));PHS("P 1 0\n");CK("after the call: the lock screen again",cs==0&&ui==1);
  {uint8_t*a=snap();drawpin();uint8_t*b=snap();CK("and it is the normal lock screen",!memcmp(a,b,(size_t)ST*H));free(a);free(b);}
@@ -365,6 +376,7 @@ SW("\033[?1000l\033[?1006l");TX(300,400);NOINPUT("no click if the program did no
  conn_t=now()-11000;last_in=now()-11000;calltick();CK("10 s into the call: screen off",!on&&cblank);CK("and not locked",ui==0);
  for(int y=0;y<H;y+=60)for(int x=0;x<W;x+=60)TX(x,y);PHNONE("screen off: no button works");
  setpower(1);CK("power: back to the call screen, still unlocked",on&&cs==2&&ui==0&&!cblank);
+ PHS("P 0 0 1\nC 8 3 2 3 0 6045550007\n");conn_t=now()-11000;last_in=now()-11000;calltick();CK("on speaker: the screen stays on",on&&!cblank);PHS("P 0 0 0\nC 8 3 2 3 0 6045550007\n");
  conn_t=now()-11000;last_in=now()-11000;calltick();CK("off again",!on);PHS("P 0 0\n");CK("the call ends: screen back on, home again",on&&cs==0&&ui==0&&page==PG_HOME);
  strcpy(pin,"1234");pinl=4;storepin();wipe();PHS("P 0 0\nC 9 3 2 3 0 6045550008\n");conn_t=now()-11000;last_in=now()-11000;calltick();CK("locked or not, the call turns the screen off without locking",!on&&ui==0);
  setpower(1);CK("first press wakes it, unlocked",on&&ui==0);setpower(0);CK("a second press turns it off and, with a PIN set, locks",ui==1);setpower(1);PHS("P 0 0\n");CK("after the call: lock screen",cs==0&&ui==1&&on);PT(0);PT(1);PT(2);PT(3);OK_;unlink(PIN_FILE);

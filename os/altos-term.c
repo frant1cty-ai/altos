@@ -122,7 +122,7 @@ enum { P_PAD = 0, P_DEL = 12, P_CALL, P_CONT, P_REC, P_N = P_REC + 3 }; /* phone
 /* calls, as reported by altos-phoned. cs: 0 no call, 1 a call is ringing in, 2 in a call. While cs != 0 the call screen
    replaces everything, even the lock screen, and only its buttons work. */
 struct pcall { int id, state, dir, secs; char num[24]; };
-static struct pcall pc[4]; static int npc, pmissed, pmuted, cs, cgen, phfd = -1, cblank; static long phnext, conn_t; /* cblank: screen off because of a call, not locked */
+static struct pcall pc[4]; static int npc, pmissed, pmuted, pspk, cs, cgen, phfd = -1, cblank; static long phnext, conn_t; /* cblank: screen off because of a call, not locked */
 enum { S_BRIGHT, S_WALL, S_SLEEP, S_SOUND, S_KBD, S_EXTRA, S_LOCK, S_PIN, S_NOPIN, S_WIFI, S_N, S_OFF }; /* settings items */ /* what is on screen when unlocked; pgen changes with it */
 static int kbmode, extras = 1, pref, vol = 6; static long volshow; /* vol: 0..15, sent to the player; volshow: when the level bar goes */ /* keyboard: 0 phone style, 1 terminal; extras: the phone keyboard's Esc/Tab/arrows row */
 static int wall = 1, sound; /* wall: 0 plain, 1.. built in (WALLS), WALLS: the photo; sound: 0 ring, 1 vibrate, 2 silent */
@@ -511,7 +511,7 @@ static void status(int force) {
   rdstr("/sys/class/power_supply/battery/status", bs, 24);
   int chg = !strcmp(bs, "Charging") || !strcmp(bs, "Full"), ws = wifisig();
   char c1[16] = "--", c2[16] = "--", c3[16] = "--"; if (cap >= 0) snprintf(c1, 16, "%d%%%s", cap, chg ? "+" : ""); if (bt > -100) snprintf(c2, 16, "%dC", bt); if (hot >= 0) snprintf(c3, 16, "%dC", hot);
-  snprintf(t, 96, "%s%s%s  batt %s  cpu %s  %s", cs == 2 ? (pmuted ? "muted  " : "MIC ON  ") : "", sound == 2 ? "silent  " : sound == 1 ? "vibrate  " : "", c1, c2, c3,
+  snprintf(t, 96, "%s%s%s  batt %s  cpu %s  %s", cs == 2 ? (pmuted ? (pspk ? "muted  speaker  " : "muted  ") : (pspk ? "MIC ON  speaker  " : "MIC ON  ")) : "", sound == 2 ? "silent  " : sound == 1 ? "vibrate  " : "", c1, c2, c3,
     csig < 0 ? "" : strcmp(crat, "-") ? crat : "no svc");
   { size_t e = strlen(t); while (e && t[e - 1] == ' ') t[--e] = 0; }
   char key[128]; snprintf(key, sizeof key, "%s|%d|%d", t, csig < 0 ? -1 : strcmp(crat, "-") ? csig : -2, ws); /* what is drawn */
@@ -900,20 +900,20 @@ static void phact(int i) { /* a released tap on the phone page */
   struct recent rc[3]; int n = recents(rc, 3); if (i - P_REC < n) { snprintf(dnum, sizeof dnum, "%.19s", rc[i - P_REC].num); pmsg[0] = 0; }
   drawphitem(i, 0); drawnumber();
 }
-/* call screen buttons: 0 decline, 1 answer (ringing in); 2 mute, 3 end (in a call) */
+/* call screen buttons: 0 decline, 1 answer (ringing in); 2 mute, 3 end, 4 speaker (in a call) */
 static int cbox(int b, int *x, int *y, int *w, int *h) {
   if (cs == 1 && (b == 0 || b == 1)) { *x = b ? 590 : 90; *y = 1650; *w = 400; *h = 220; return 1; }
-  if (cs == 2 && b == 2) { *x = 390; *y = 1300; *w = 300; *h = 200; return 1; }
+  if (cs == 2 && (b == 2 || b == 4)) { *x = b == 2 ? 150 : 630; *y = 1300; *w = 300; *h = 200; return 1; }
   if (cs == 2 && b == 3) { *x = 340; *y = 1650; *w = 400; *h = 220; return 1; }
   return 0;
 }
-static int cbtn(int x, int y) { for (int b = 0; b < 4; b++) { int bx, by, bw, bh; if (cbox(b, &bx, &by, &bw, &bh) && x >= bx && x < bx + bw && y >= by && y < by + bh) return b; } return -1; }
+static int cbtn(int x, int y) { for (int b = 0; b < 5; b++) { int bx, by, bw, bh; if (cbox(b, &bx, &by, &bw, &bh) && x >= bx && x < bx + bw && y >= by && y < by + bh) return b; } return -1; }
 static void drawcbtn(int b, int down) {
   int x, y, w, h; if (!cbox(b, &x, &y, &w, &h)) return;
-  int red = b == 0 || b == 3, grn = b == 1, mut = b == 2 && pmuted;
+  int red = b == 0 || b == 3, grn = b == 1, mut = (b == 2 && pmuted) || (b == 4 && pspk); /* lit while on */
   int r = red ? 170 : grn ? 46 : mut ? 234 : 46, g = red ? 50 : grn ? 150 : mut ? 230 : 45, bl = red ? 40 : grn ? 84 : mut ? 222 : 42;
   if (down) { r = r * 3 / 4; g = g * 3 / 4; bl = bl * 3 / 4; }
-  static const char *l[] = {"Decline", "Answer", "Mute", "End"};
+  static const char *l[] = {"Decline", "Answer", "Mute", "End", "Speaker"};
   rrectr(x, y, w, h, h / 2, r, g, bl); utext(b == 2 && pmuted ? "Muted" : l[b], x + w / 2, y + h / 2, 44, mut ? 30 : 240, mut ? 30 : 240, mut ? 30 : 236, r, g, bl, 0); dirty = 1;
 }
 /* ringing in: incoming or waiting, or an incoming call the modem is still setting up (it may report that first) */
@@ -931,7 +931,7 @@ static void drawcall(int full) {
   if (c->state == 3 && c->secs >= 0) snprintf(st, 40, "%d:%02d", c->secs / 60, c->secs % 60); else snprintf(st, 40, "%s", c->state >= 0 && c->state <= 10 ? nm[c->state] : "");
   utext(st, W / 2, 600, 44, 165, 160, 150, 20, 20, 19, 0);
   if (ui == 1) utext("Locked", W / 2, 680, 30, 110, 108, 102, 20, 20, 19, 0);
-  if (full) for (int b = 0; b < 4; b++) drawcbtn(b, 0);
+  if (full) for (int b = 0; b < 5; b++) drawcbtn(b, 0);
   dirty = 1;
 }
 static void phconnect(void) { /* the call service may start after us or restart; try again every 5 s */
@@ -961,8 +961,9 @@ static void phread(void) { /* reports from altos-phoned: "P missed muted", then 
   if (n < 0) return; b[n] = 0;
   if (b[0] == 'E' && b[1] == ' ') { int k = 0; for (char *c = b + 2; *c && *c != '\n' && k < 99; c++) pmsg[k++] = *c >= 32 && *c < 127 ? *c : '?'; pmsg[k] = 0; pmsg_t = now(); if (page == PG_PHONE && !cs && !ui) drawnumber(); return; }
   if (b[0] != 'P') return;
-  int m, mu, oldmiss = pmissed; char *l = b; if (sscanf(l, "P %d %d", &m, &mu) != 2 || m < 0 || m > 9999 || (mu != 0 && mu != 1)) return;
-  pmissed = m; pmuted = mu; npc = 0;
+  int m, mu, sp = 0, oldmiss = pmissed, oldmu = pmuted, oldsp = pspk; char *l = b; /* "P missed muted speaker"; an older service sends no speaker */
+  int k = sscanf(l, "P %d %d %d", &m, &mu, &sp); if (k < 2 || m < 0 || m > 9999 || (mu != 0 && mu != 1) || (sp != 0 && sp != 1)) return;
+  pmissed = m; pmuted = mu; pspk = sp; npc = 0;
   { int sb = -1; char sr[8] = "-", *q = strstr(b, "\nS "); /* the signal, right after the P line */
     if (q && (sscanf(q + 3, "%d %7s", &sb, sr) != 2 || sb < -1 || sb > 4 || (strcmp(sr, "-") && strcmp(sr, "LTE") && strcmp(sr, "5G") && strcmp(sr, "3G") && strcmp(sr, "2G") && strcmp(sr, "EV") && strcmp(sr, "1x")))) { sb = -1; strcpy(sr, "-"); }
     if (sb != csig || strcmp(sr, crat)) { csig = sb; strcpy(crat, sr); if (on) status(0); } }
@@ -973,6 +974,7 @@ static void phread(void) { /* reports from altos-phoned: "P missed muted", then 
     if (!ok) strcpy(num, "-"); strcpy(c.num, num); if (c.secs > 360000) c.secs = 360000; pc[npc++] = c;
   }
   phstate();
+  if (cs == 2 && on && (ui == 0 || ui == 1) && (pmuted != oldmu || pspk != oldsp)) { drawcbtn(2, 0); drawcbtn(4, 0); status(0); } /* lit or not */
   if (!cs && !ui && on && page == PG_HOME && pmissed != oldmiss) drawitem(A_PHONE, 0);
 }
 /* ---- text alerts. altos-texts keeps UNREAD_DIR/UNREAD_NAME (root, 0600) up to date: "U UNREAD NEWEST KEY NEW":
@@ -1016,9 +1018,9 @@ static void uload(int alert) {
   if (fresh || u != was) tshow();
 }
 /* 10 s into a connected call with no touches, the screen goes off (a cheek cannot press anything). It does not lock:
-   power brings back the call screen, and the end of the call turns it back on. */
+   power brings back the call screen, and the end of the call turns it back on. Not on speaker: the phone is held away. */
 static void calltick(void) {
-  if (cs != 2 || !on || ui == 6 || !conn_t || now() - conn_t < 10000 || now() - last_in < 10000) return;
+  if (cs != 2 || !on || ui == 6 || pspk || !conn_t || now() - conn_t < 10000 || now() - last_in < 10000) return;
   dropt(); cblank = 1; on = 0; light(0); ioctl(fbd, FBIOPAN_DISPLAY, &v); ioctl(fbd, FBIOBLANK, FB_BLANK_POWERDOWN);
 }
 static void callup(struct touch *t) { /* a released tap on the call screen */
@@ -1026,6 +1028,7 @@ static void callup(struct touch *t) { /* a released tap on the call screen */
   drawcbtn(b, 0); if (cbtn(t->x, t->y) != b) return;
   struct pcall *c = b <= 1 ? ring() : active(); char m[24];
   if (b == 2) { phsend(pmuted ? "MUTE off" : "MUTE on"); return; }
+  if (b == 4) { phsend(pspk ? "SPEAKER off" : "SPEAKER on"); return; }
   if (!c) return; snprintf(m, 24, "%s %d", b == 1 ? "ANSWER" : "END", c->id); phsend(m);
 }
 /* ---- the cheat sheet (Cheat sheet tile): CHEAT_FILE, a small Markdown file, read when the tile is tapped and shown
