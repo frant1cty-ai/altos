@@ -88,7 +88,8 @@ Installed 2026-12-14 and confirmed by the user on the real screen, branch `boot-
   Tests: altos-term 505 checks (6 for the logo, shown to fail on a broken copy). The double-buffered pan (yoffset 2160)
   and the hand-over to altos-term work on the phone. Backups: altos-term.good (12-hour build), .good-clock; altos-ui.good.
 
-Written and tested here, NOT installed on the phone yet (2026-12-15), branch `cheat-tile`:
+Installed 2026-12-15 and confirmed by the user on the real screen, branch `signal-cheat` (b2b722d: `cheat-tile` + `signal-meters`,
+one install `tools/install-signal.sh`: altos-term, altos-phoned, the cheat sheet; then reboot):
 - The home screen's Wi-Fi tile is now a Cheat sheet tile whose icon is the AltOS logo drawn in white like the other icons (its sketched strokes kept) (Wi-Fi stays in Settings). Tapping it
   shows `CHEATSHEET.md`, installed as `/usr/share/altos/cheatsheet.md`, on a read-only page inside altos-term (no tmux
   window): drag to scroll, "< Home" to leave; never drawn or scrolled while locked. Build `tools/mkbins.sh`, install
@@ -96,9 +97,10 @@ Written and tested here, NOT installed on the phone yet (2026-12-15), branch `ch
   Tests: altos-term 527 checks (22 for the tile and page, including a hostile file; the lock check was shown to fail on a
   broken copy). `tools/uitest.sh` now copies CHEATSHEET.md beside the test.
 
-Written and tested here, NOT installed yet (2026-12-15), branch `signal-meters`: cell and Wi-Fi signal meters in the status bar
-(altos-term + altos-phoned; see os/CLAUDE.md). Install with the next altos-term install (altos-term and altos-phoned, reboot).
-Tests: altos-term 533 checks, test_phoned 50.
+- Cell and Wi-Fi signal meters in the status bar (altos-term + altos-phoned; see os/CLAUDE.md). After the reboot `phone list`
+  shows `S 3 LTE`. The Wi-Fi driver reports level 0 in /proc/net/wireless, so the Wi-Fi meter shows "joined, level unknown".
+- Tests on the merge: altos-term 555 checks, test_phoned 50. Backups on the phone: altos-term.good (the boot-splash build),
+  .good-12h (12-hour build); altos-phoned.good (the Dec 14 gcc build; the Dec 1 copy was replaced).
 
 Open, offered but not started: speakerphone (needs Android's ACDB echo-cancel calibration), in-call keypad and call
 volume, VoLTE (needs `imsdatadaemon` / an IMS data connection; Telus may not allow the model), emergency calling (plan given,
