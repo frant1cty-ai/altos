@@ -377,7 +377,8 @@ static void wmake(void) { /* (re)draw the wallpaper into wbuf when the choice ch
     if (x >= W - 3 || y >= H * 3 / 5) continue; for (int j = 0; j < s; j++) for (int k = 0; k < s; k++) wbuf[(size_t)(y + j) * W + x + k] = px(l, l, l + 20 > 255 ? 255 : l + 20); }
   wok = 1; wglass();
 }
-static int bgon(void) { return wall && wok && (cs ? ui == 0 || ui == 1 : (ui == 1) || (!ui && page == PG_HOME)); } /* a call: the dimmed copy */
+static int bgon(void) { return wall && wok && (cs ? ui == 0 || ui == 1 : (ui == 1) || (!ui && (page == PG_HOME || page == PG_PHONE))); } /* a call, the dialer: the dimmed copy */
+static int bgdim(void) { return cs || (!ui && page == PG_PHONE); }
 static int box(int pg, int i, int *x, int *y, int *w, int *h);
 static void wglass(void) { /* after a new wallpaper: its blurred copy for frosted glass, and the home screen's copy with the tiles' soft shadows */
   if (!wblur) wblur = malloc((size_t)W * H * 4); if (!whome) whome = malloc((size_t)W * H * 4);
@@ -387,7 +388,7 @@ static void wglass(void) { /* after a new wallpaper: its blurred copy for froste
   for (int k = 0; k < 2; k++) { const uint32_t *a = k ? wblur : wbuf; uint32_t *d = k ? wcblur : wcall; if (!a || !d) continue; /* 45 % of (11, 8, 18) over it */
     for (size_t i = 0; i < (size_t)W * H; i++) { uint32_t c = a[i]; d[i] = px(((c >> v.red.offset & 255) * 141 + 11 * 115) >> 8, ((c >> v.green.offset & 255) * 141 + 8 * 115) >> 8, ((c >> v.blue.offset & 255) * 141 + 18 * 115) >> 8); } }
 }
-static const uint32_t *bgsrc(void) { return !bgon() ? 0 : cs ? (wcall ? wcall : wbuf) : !ui && page == PG_HOME && whome ? whome : wbuf; }
+static const uint32_t *bgsrc(void) { return !bgon() ? 0 : bgdim() ? (wcall ? wcall : wbuf) : !ui && page == PG_HOME && whome ? whome : wbuf; }
 static void bgfill(int x, int y, int w, int h) { /* the background of the home or lock screen: wallpaper or plain */
   if (!bgon()) { rect(x, y, w, h, 20, 20, 19); return; }
   const uint32_t *s = bgsrc();
@@ -395,7 +396,7 @@ static void bgfill(int x, int y, int w, int h) { /* the background of the home o
   for (int j = 0; j < h; j++) memcpy((uint32_t *)(fb + (size_t)(y + j) * ST) + x, s + (size_t)(y + j) * W + x, (size_t)(w > 0 ? w : 0) * 4);
 }
 /* frosted glass over the home or lock screen: the blurred wallpaper, or the plain background */
-static struct gpaint glass(int r, int g, int b, int a) { struct gpaint p = gsolid(r, g, b, a); if (bgon() && wblur) p.src = cs && wcblur ? wcblur : wblur; else p.flat = (int)px(20, 20, 19); return p; }
+static struct gpaint glass(int r, int g, int b, int a) { struct gpaint p = gsolid(r, g, b, a); if (bgon() && wblur) p.src = bgdim() && wcblur ? wcblur : wblur; else p.flat = (int)px(20, 20, 19); return p; }
 static void glassbox(int x, int y, int w, int h, int R, int a, int edge) { /* a frosted panel with a lit edge */
   struct gpaint p = glass(255, 255, 255, a); rrpaint(x, y, w, h, R, &p); rrstroke(x, y, w, h, R, 3, 255, 255, 255, edge * 7 / 4, edge * 2 / 3); }
 #define BG3 (bgon() ? -1 : 20), (bgon() ? -1 : 20), (bgon() ? -1 : 19) /* text background: blend with the wallpaper, or plain */
@@ -633,7 +634,7 @@ static void status(int force) {
   { int my = (TOPY - 6 - MH) / 2, mx = W - 14 - MW; cellmeter(mx, my, MH, csig > 0 && strcmp(crat, "-") ? csig : 0); wifimeter(mx + 44 + 18, my, MH, ws < 0 ? 0 : ws); }
   if (glassy) itext(t, W - 14 - MW - 22, (TOPY - 6) / 2, 30, IF_MED, bad ? 255 : 244, bad ? 120 : 241, bad ? 120 : 250, 236, 2);
   else text(t, W - 14 - MW - 18 - (int)strlen(t) * CW, 11, bad ? 240 : 200, bad ? 100 : 196, bad ? 100 : 186);
-  if (!ui && !cs && page != PG_HOME) text("< Home", 14, 11, ACR2, ACG2, ACB2);
+  if (!ui && !cs && page != PG_HOME) { if (glassy) itext("< Home", 18, (TOPY - 6) / 2, 34, IF_MED, 201, 182, 242, 256, 1); else text("< Home", 14, 11, ACR2, ACG2, ACB2); }
   else if (!cs && (ui == 1 || (!ui && page == PG_HOME))) { int lw = logo(16, 9, TOPY - 24); /* the logo where "< Home" goes elsewhere */
     if (glassy) itext("AltOS", 16 + lw + 12, (TOPY - 6) / 2, 32, IF_SEMI, 201, 182, 242, 256, 1); else text("AltOS", 16 + lw + 10, 11, ACR2, ACG2, ACB2); }
   if (wch && !ui && page == PG_SET) drawitem(S_WIFI, 0);
@@ -1003,7 +1004,6 @@ static const char *cname(const char *num) {
   else if (st.st_size != ctz_ || st.st_ino != cti_ || st.st_mtim.tv_sec != ctm_.tv_sec || st.st_mtim.tv_nsec != ctm_.tv_nsec) { ctz_ = st.st_size; cti_ = st.st_ino; ctm_ = st.st_mtim; nct = ct_load(ctc, CT_MAX); }
   return ct_find(ctc, nct, num);
 }
-static int fitsize(const char *s, int big) { int n = 0; for (const char *c = s; *c; c++) n += (*c & 0xC0) != 0x80; return n > 26 ? big * 5 / 12 : n > 18 ? big * 7 / 12 : n > 12 ? big * 3 / 4 : big; }
 /* ---- phone: dialer page and call screens. altos-phoned does the calling; this only draws and sends commands. ---- */
 static const char *emerg[] = {"911", "112", "999", "000", "08", "110", "118", "119", "100", "101", "102", "103", "933", "988", "311", "211", "411", "611", "811", 0};
 static int isemerg(const char *n) { const char *d = n + (*n == '+'); for (int i = 0; emerg[i]; i++) if (!strcmp(d, emerg[i]) || (strlen(d) == strlen(emerg[i]) + 1 && d[0] == '1' && !strcmp(d + 1, emerg[i]))) return 1; return 0; }
@@ -1030,21 +1030,31 @@ static int recents(struct recent *r, int max) { /* the last calls from the call 
   }
   return k;
 }
-static void drawphitem(int i, int down) {
+static void initials(const char *nm_, char *o), dialkey(int cx, int cy, int i, int down);
+static void drawphitem(int i, int down) { /* the dialer (AltOS 2.0 look; the touch areas are the old ones) */
   int x, y, w, h; if (!box(PG_PHONE, i, &x, &y, &w, &h)) return;
-  rect(x, y, w, h, 20, 20, 19); dirty = 1;
-  if (i < 12) { static const char *k = "123456789*0#"; char l[2] = {k[i], 0}; int g = down ? 72 : 46; rrectr(x, y, w, h, 100, g, g - 1, g - 4); utext(l, x + w / 2, y + h / 2, 72, 240, 238, 230, g, g - 1, g - 4, 0); return; }
-  if (i == P_DEL) { if (dnum[0]) utext("\xe2\x8c\xab", x + w / 2, y + h / 2, 60, down ? ACR2 : 200, down ? ACG2 : 196, down ? ACB2 : 186, 20, 20, 19, 0); return; }
-  if (i == P_CALL) { int r = down ? 36 : 46, g = down ? 120 : 150, b = down ? 66 : 84; rrectr(x, y, w, h, 85, r, g, b); utext("Call", x + w / 2, y + h / 2, 48, 240, 255, 240, r, g, b, 0); return; }
-  if (i == P_CONT) { int g = down ? 72 : 46; rrectr(x, y, w, h, 30, g, g - 1, g - 4); utext("\xe2\x98\xb7", x + w / 2, y + 44, 44, ACR2, ACG2, ACB2, g, g - 1, g - 4, 0); utext("Contacts", x + w / 2, y + 92, 24, 234, 230, 222, g, g - 1, g - 4, 0); return; }
+  bgfill(x, y, w, h); dirty = 1;
+  if (i < 12) { dialkey(x + w / 2, y + h / 2, i, down); return; }
+  if (i == P_DEL) { if (dnum[0]) giconc(IC_DEL, x + w / 2, y + h / 2, down ? 201 : 244, down ? 182 : 241, down ? 242 : 250, 236); return; }
+  if (i == P_CALL) { int k = down ? 200 : 256, ph = 168, py = y + (h - ph) / 2; rrfill(x, py + 14, w, ph, ph / 2, 0, 0, 0, 56);
+    rrgrad(x, py, w, ph, ph / 2, 95 * k >> 8, 209 * k >> 8, 139 * k >> 8, 46 * k >> 8, 158 * k >> 8, 94 * k >> 8, 256); rrstroke(x, py, w, ph, ph / 2, 3, 255, 255, 255, 64, 0);
+    int tw = itextw("Call", 46, IF_SEMI), sx = x + w / 2 - (tw + 62 + 20) / 2; giconc(IC_PHONE, sx + 31, py + ph / 2, 255, 255, 255, 256); itext("Call", sx + 82, py + ph / 2, 46, IF_SEMI, 255, 255, 255, 256, 1); return; }
+  if (i == P_CONT) { glassbox(x, y, w, h, h / 2, down ? 60 : 24, 36); giconc(IC_CONT, x + w / 2, y + h / 2, 244, 241, 250, 256); return; }
   struct recent rc[3]; int n = recents(rc, 3); if (i - P_REC >= n) return;
-  struct recent *e = &rc[i - P_REC]; int bg = down ? 38 : 20; rect(x, y, w, h, bg, bg, bg - 1);
-  int miss = !strcmp(e->what, "Missed"); const char *nm_ = cname(e->num); utext(nm_ ? nm_ : e->num, x + 20, y + h / 2, 40, miss ? 240 : 234, miss ? 115 : 230, miss ? 120 : 222, bg, bg, bg - 1, 1); utext(e->what, x + w - 20, y + h / 2, 30, 165, 160, 150, bg, bg, bg - 1, 2);
+  struct recent *e = &rc[i - P_REC]; int miss = !strcmp(e->what, "Missed"); const char *nm_ = cname(e->num); char in[4]; initials(nm_ ? nm_ : "", in);
+  glassbox(x, y, w, h, 40, down ? 56 : 20, 30);
+  int ax = x + 22, ay = y + (h - 72) / 2; if (miss) rrgrad(ax, ay, 72, 72, 36, 255, 122, 107, 216, 57, 43, 256); else rrgrad(ax, ay, 72, 72, 36, 154, 163, 181, 92, 100, 120, 256);
+  itext(in, ax + 36, ay + 36, 28, IF_SEMI, 255, 255, 255, 256, 0);
+  itext(nm_ ? nm_ : e->num, ax + 100, y + h / 2, 38, IF_MED, miss ? 255 : 244, miss ? 176 : 241, miss ? 176 : 250, 256, 1);
+  itext(e->what, x + w - 28, y + h / 2, 30, IF_REG, miss ? 255 : 244, miss ? 176 : 241, miss ? 176 : 250, miss ? 256 : 168, 2);
 }
 static void drawnumber(void) {
-  rect(210, 160, W - 420, 240, 20, 20, 19); const char *nm_ = dnum[0] ? cname(dnum) : 0; if (nm_) utext(nm_, W / 2, 330, fitsize(nm_, 34), ACR2, ACG2, ACB2, 20, 20, 19, 0);
-  utext(dnum[0] ? dnum : "Enter a number", W / 2, 240, dnum[0] ? (strlen(dnum) > 13 ? 60 : 76) : 40, dnum[0] ? 240 : 110, dnum[0] ? 238 : 108, dnum[0] ? 230 : 102, 20, 20, 19, 0);
-  if (pmsg[0]) utext(pmsg, W / 2, 380, 30, 240, 115, 120, 20, 20, 19, 0); drawphitem(P_DEL, 0); dirty = 1;
+  bgfill(210, 160, W - 420, 250); const char *nm_ = dnum[0] ? cname(dnum) : 0;
+  if (dnum[0]) { int sz = 84; while (sz > 40 && itextw(dnum, sz, IF_LIGHT) > W - 440) sz -= 4; itext(dnum, W / 2, 238, sz, IF_LIGHT, 244, 241, 250, 256, 0); }
+  else itext("Enter a number", W / 2, 238, 40, IF_REG, 244, 241, 250, 120, 0);
+  if (nm_) { int sz = 36; while (sz > 24 && itextw(nm_, sz, IF_MED) > W - 440) sz -= 2; itext(nm_, W / 2, 322, sz, IF_MED, 201, 182, 242, 256, 0); }
+  if (pmsg[0]) { int sz = 28; while (sz > 18 && itextw(pmsg, sz, IF_REG) > W - 440) sz -= 2; itext(pmsg, W / 2, 384, sz, IF_REG, 255, 176, 176, 256, 0); }
+  drawphitem(P_DEL, 0); dirty = 1;
 }
 static void phact(int i) { /* a released tap on the phone page */
   if (i < 12) { size_t l = strlen(dnum); if (l < sizeof dnum - 1) { dnum[l] = "123456789*0#"[i]; dnum[l + 1] = 0; } pmsg[0] = 0; drawphitem(i, 0); drawnumber(); return; }
@@ -1081,6 +1091,10 @@ static void ccircle(int cx, int cy, int D, int red, int down) { /* Decline / End
   else rrgrad(cx - D / 2, cy - D / 2, D, D, D / 2, 95 * k >> 8, 209 * k >> 8, 139 * k >> 8, 46 * k >> 8, 158 * k >> 8, 94 * k >> 8, 256);
   rrstroke(cx - D / 2, cy - D / 2, D, D, D / 2, 3, 255, 255, 255, 64, 0);
 }
+static void dialkey(int cx, int cy, int i, int down) { /* a round frosted dial key: 1-9 * 0 # (i 0..11) with its letters */
+  static const char *lt[] = {"", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ", "", "+", ""}; int D = 188; char l[2] = {"123456789*0#"[i], 0};
+  glassbox(cx - D / 2, cy - D / 2, D, D, D / 2, down ? 64 : 24, 40);
+  itext(l, cx, lt[i][0] ? cy - 14 : cy, 78, IF_LIGHT, 244, 241, 250, 256, 0); if (lt[i][0]) itext(lt[i], cx, cy + 50, 24, IF_SEMI, 244, 241, 250, 150, 0); }
 static void drawcbtn(int b, int down) {
   int x, y, w, h; if (!cbox(b, &x, &y, &w, &h)) return;
   bgfill(x, y, w, h); dirty = 1;
@@ -1095,10 +1109,7 @@ static void drawcbtn(int b, int down) {
     int ic = b == 2 ? (pmuted ? IC_MICOFF : IC_MIC) : b == 4 ? IC_SPK : IC_KEYS; giconc(ic, cx, cy, on_ ? 36 : 255, on_ ? 26 : 255, on_ ? 54 : 255, 256);
     itext(b == 2 ? (pmuted ? "Muted" : "Mute") : b == 4 ? "Speaker" : "Keypad", cx, y + 186, 32, IF_MED, 244, 241, 250, 236, 0); return; }
   if (b == 18) { itext("Hide", x + w / 2, y + h / 2, 40, IF_MED, down ? 150 : 201, down ? 130 : 182, down ? 190 : 242, 256, 0); return; }
-  { static const char *lt[] = {"", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ", "", "+", ""}; /* a key: 1-9 * 0 # */
-    int i = b - 6, cx = x + w / 2, cy = y + h / 2, D = 188; char l[2] = {"123456789*0#"[i], 0};
-    glassbox(cx - D / 2, cy - D / 2, D, D, D / 2, down ? 64 : 24, 40);
-    itext(l, cx, lt[i][0] ? cy - 14 : cy, 78, IF_LIGHT, 244, 241, 250, 256, 0); if (lt[i][0]) itext(lt[i], cx, cy + 50, 24, IF_SEMI, 244, 241, 250, 150, 0); }
+  dialkey(x + w / 2, y + h / 2, b - 6, down); /* a key */
 }
 /* ringing in: incoming or waiting, or an incoming call the modem is still setting up (it may report that first) */
 static struct pcall *ring(void) { for (int i = 0; i < npc; i++) if (pc[i].state == 2 || pc[i].state == 7 || (pc[i].dir == 2 && (pc[i].state == 10 || pc[i].state == 4))) return &pc[i]; return 0; }
@@ -1353,7 +1364,7 @@ static void redraw(void) {
   if (ui) { if (ui != 6) drawpin(); return; }
   if (cs) { drawcall(1); return; }
   if (page == PG_APP && vfull) { rect(0, 0, W, H, 0, 0, 0); vexiticon(); dirty = 1; return; } /* the next frame fills it */
-  if (page == PG_HOME) wmake(); bgfill(0, 0, W, H); status(1);
+  if (page == PG_HOME || page == PG_PHONE) wmake(); bgfill(0, 0, W, H); status(1);
   if (page == PG_APP && pshow) pdraw();
   else if (page == PG_APP) { VTermRect all = {0, ROWS, 0, COLS}; vterm_screen_flush_damage(vs); damage(all, 0); drawkb(); barpaint(); }
   else if (page == PG_PHONE) { for (int i = 0; i < P_N; i++) drawphitem(i, 0); drawnumber(); }

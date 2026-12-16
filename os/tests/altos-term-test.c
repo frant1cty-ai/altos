@@ -349,14 +349,14 @@ SW("\033[?1000l\033[?1006l");TX(300,400);NOINPUT("no click if the program did no
   PHS("P 1 0\nC 2 3 2 3 9 6045550001\n");CK("an older service (no speaker field) still works",pspk==0&&cs==2);}
  /* the in-call keypad: Keypad opens it, each key sends a tone (DTMF), Hide closes it; locked stays locked */
  {int x5,y5,w5,h5,xb,yb,wb,hb,ov=0;CK("Keypad button exists in a call",cbox(5,&x5,&y5,&w5,&h5));for(int b=2;b<=4;b++)if(b!=5&&cbox(b,&xb,&yb,&wb,&hb)&&!(x5>=xb+wb||xb>=x5+w5||y5>=yb+hb||yb>=y5+h5))ov++;CK("Keypad overlaps no other button",!ov);
-  PHGOT();CALLTAP(5);CK("Keypad opens the keypad",ckp==1);PHNONE("opening the keypad sends nothing");CK("Mute and Speaker are not there meanwhile",!cbox(2,&xb,&yb,&wb,&hb)&&!cbox(4,&xb,&yb,&wb,&hb)&&cbox(3,&xb,&yb,&wb,&hb));
+  {int nk=0;for(int b=6;b<CB_N;b++)nk+=cbox(b,&xb,&yb,&wb,&hb);CK("keypad closed: its keys are not there",!nk);}PHGOT();CALLTAP(5);CK("Keypad opens the keypad",ckp==1);PHNONE("opening the keypad sends nothing");CK("Mute and Speaker are not there meanwhile",!cbox(2,&xb,&yb,&wb,&hb)&&!cbox(4,&xb,&yb,&wb,&hb)&&cbox(3,&xb,&yb,&wb,&hb));
   {int ov2=0;for(int b=6;b<CB_N;b++){int xa,ya,wa,ha;if(!cbox(b,&xa,&ya,&wa,&ha)){ov2++;continue;}for(int c=b+1;c<CB_N;c++)if(cbox(c,&xb,&yb,&wb,&hb)&&!(xa>=xb+wb||xb>=xa+wa||ya>=yb+hb||yb>=ya+ha))ov2++;if(cbox(3,&xb,&yb,&wb,&hb)&&!(xa>=xb+wb||xb>=xa+wa||ya>=yb+hb||yb>=ya+ha))ov2++;if(xa<0||ya<TOPY||xa+wa>W||ya+ha>H)ov2++;}CK("keys, Hide and End do not overlap and are on screen",!ov2);}
   CALLTAP(10);CK("key 5 sends a tone",!strcmp(PHGOT(),"DTMF 5"));CALLTAP(17);CK("key # sends a tone",!strcmp(PHGOT(),"DTMF #"));CALLTAP(15);CK("key * sends a tone",!strcmp(PHGOT(),"DTMF *"));CK("the keys sent are shown",!strcmp(dtmf,"5#*"));
   CK("still locked, the PIN untouched",ui==1&&pinl==0);shot("incall-keypad.png");
   {int xk,yk,wk,hk;cbox(6,&xk,&yk,&wk,&hk);uint32_t q=((uint32_t*)(fb+(size_t)(yk+hk/2)*ST))[xk+wk/2-80];CK("the keys are drawn (frosted glass, not the bare wallpaper)",!wall||!wcall||q!=wcall[(size_t)(yk+hk/2)*W+xk+wk/2-80]);}
   for(int i=0;i<30;i++){CALLTAP(6+i%12);}while(*PHGOT());CK("only the last 20 keys are kept",strlen(dtmf)==20);
   for(int y=0;y<H;y+=45)for(int x=0;x<W;x+=45)if(NOTBTN(x,y))TX(x,y);PHNONE("keypad open: other touches send nothing");CK("and it stays open, locked",ckp==1&&ui==1);
-  CALLTAP(18);CK("Hide closes it",ckp==0&&cbox(2,&xb,&yb,&wb,&hb)&&cbox(4,&xb,&yb,&wb,&hb));PHNONE("hiding sends nothing");
+  CALLTAP(18);{int nk=0;for(int b=6;b<CB_N;b++)nk+=cbox(b,&xb,&yb,&wb,&hb);CK("Hide closes it: no key can be pressed",ckp==0&&!nk&&cbox(2,&xb,&yb,&wb,&hb)&&cbox(4,&xb,&yb,&wb,&hb));}PHNONE("hiding sends nothing");
   {uint8_t*a_=snap();drawcall(1);uint8_t*b_=snap();CK("closed: exactly the call screen again",!memcmp(a_,b_,(size_t)ST*H));free(a_);free(b_);}
   CALLTAP(5);CK("open again",ckp==1);}
  setpower(0);setpower(1);CK("screen off and on during a call: call screen, still locked",cs==2&&ui==1&&on);{int x_,y_,w_,h_;cbox(3,&x_,&y_,&w_,&h_);uint32_t px_=((uint32_t*)(fb+(size_t)(y_+20)*ST))[x_+w_/2];CK("and it shows the call (End button, red), not the PIN pad",(px_&255)>140&&(px_&255)>((px_>>8)&255)+80);}
