@@ -102,7 +102,7 @@ one install `tools/install-signal.sh`: altos-term, altos-phoned, the cheat sheet
 - Tests on the merge: altos-term 555 checks, test_phoned 50. Backups on the phone: altos-term.good (the boot-splash build),
   .good-12h (12-hour build); altos-phoned.good (the Dec 14 gcc build; the Dec 1 copy was replaced).
 
-Written and tested here, NOT installed on the phone yet (2026-12-16), branch `smooth-draw` (flicker fix, altos-term only):
+Installed 2026-12-16 (with altos-2-all, tools/install-all.sh), branch `smooth-draw` (flicker fix, altos-term only):
 - altos-term draws into a buffer in memory (`fb`) and `present()` copies each finished frame to the hidden one of the screen's
   two pages (`scr`) and pans to it, at most every 16 ms. Before, it drew straight onto the shown page, so the lock screen
   flashed on each PIN digit, home flashed on taps and the terminal glitched while scrolling. Never pan from anywhere else.
@@ -112,7 +112,7 @@ Written and tested here, NOT installed on the phone yet (2026-12-16), branch `sm
   never drawn while locked or on home; present() pages); each new rule broken on purpose fails its test. test_phoned 50.
   Install: `tools/mkbins.sh`, then altos-term only (keep `.good`), reboot. Not yet tried on the phone.
 
-Written and tested here, NOT installed on the phone yet (2026-12-16), branch `altos-2` (on top of `smooth-draw`, the flicker fix):
+Installed 2026-12-16 (with altos-2-all, tools/install-all.sh), branch `altos-2` (on top of `smooth-draw`, the flicker fix):
 - AltOS 2.0, the redesign of the home and lock screens (mockups: the "AltOS proposed home/lock screen" design canvas): frosted
   glass tiles and PIN keys, line icons on coloured badges, Inter text, a new Dusk wallpaper. `os/altos-gfx.h`, `os/altos-icons.h`
   (from `os/icons/` by `tools/mkicons.py`), `os/fonts/` (Inter, OFL, by `tools/mkfonts.sh`). Tile and key positions are unchanged.
@@ -120,7 +120,7 @@ Written and tested here, NOT installed on the phone yet (2026-12-16), branch `al
   shown to fail on a broken copy). Two old checks moved: the Cheat sheet logo's white-pixel floor is 600 (it is 96 px on a badge now),
   and the photo-wallpaper sample is at (540, 1862) because tile shadows now darken the gap between tiles.
 
-Written and tested here, NOT installed on the phone yet (2026-12-16), branch `speakerphone`:
+Installed 2026-12-16 (with altos-2-all, tools/install-all.sh; Speaker not yet tried in a real call), branch `speakerphone`:
 - Speakerphone: Speaker button beside Mute on the call screen (altos-term), `SPEAKER on|off` in altos-phoned (P line is now
   `P missed muted speaker`; altos-term still reads the old 2-field line), `speaker` mode in `os/calls/altos-callaudio`
   (`SEC_MI2S_RX_Voice Mixer VoiceMMode1`, microphone 1 at level 3). The mixer control name is from the msm routing driver, not
@@ -140,6 +140,9 @@ Written and tested here, NOT installed on the phone yet (2026-12-16), branch `ri
   Vibrate and start nothing for Silent). Tests: `python3 os/calls/test_ring.py DIR` (45 checks, ASan/UBSan, output captured with
   ALSA's file plugin so nothing is heard; mutation-proven). Build: `tools/mkbins.sh` (or just the altos-ring line), install
   `tools/install-sounds.sh` (altos-ring + the two files), no reboot.
+
+Merged to main 2026-12-16 (branch `release`): altos-2-all + faster cheat-sheet scrolling + `copy-paste` + `ringtone`. Install on top of
+install-all.sh: `tools/install-release.sh` (altos-term, altos-ring, the two sounds), then reboot.
 
 One install for all three (branch `altos-2-all` = altos-2 + speakerphone): `tools/install-all.sh` (altos-term, altos-phoned,
 altos-callaudio, the Inter fonts), then reboot.
