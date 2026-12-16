@@ -329,7 +329,7 @@ SW("\033[?1000l\033[?1006l");TX(300,400);NOINPUT("no click if the program did no
  napp=0;for(int y=0;y<H;y+=45)for(int x=0;x<W;x+=45)if(NOTBTN(x,y))TX(x,y);NOINPUT("call screen: no touch reaches the terminal");PHNONE("call screen: only the buttons send anything");CK("and nothing opens",!napp&&page==PG_APP);
  CALLTAP(0);CK("Decline ends that call",!strcmp(PHGOT(),"END 1"));PHS("P 1 0\n");CK("back to the app after the call",cs==0&&page==PG_APP);
  /* incoming while locked */
- strcpy(pin,"1234");pinl=4;storepin();wipe();lock();PHS("P 1 0\nC 2 2 2 3 -1 6045550001\n");CK("incoming over the lock screen",cs==1&&ui==1);{int x_,y_,w_,h_;cbox(1,&x_,&y_,&w_,&h_);uint32_t px_=((uint32_t*)(fb+(size_t)(y_+20)*ST))[x_+w_/2];CK("the call screen is shown, not the PIN pad",((px_>>8)&255)>120&&(px_&255)<80);}shot("incoming-locked.png");
+ strcpy(pin,"1234");pinl=4;storepin();wipe();lock();PHS("P 1 0\nC 2 2 2 3 -1 6045550001\n");CK("incoming over the lock screen",cs==1&&ui==1);{int xb,yb,wb,hb;CK("no keypad while ringing in",!cbox(5,&xb,&yb,&wb,&hb)&&!cbox(6,&xb,&yb,&wb,&hb));}{int x_,y_,w_,h_;cbox(1,&x_,&y_,&w_,&h_);uint32_t px_=((uint32_t*)(fb+(size_t)(y_+20)*ST))[x_+w_/2];CK("the call screen is shown, not the PIN pad (Answer is green)",((px_>>8)&255)>120&&((px_>>8)&255)>(px_&255)+40);}shot("incoming-locked.png");
  for(int y=0;y<H;y+=45)for(int x=0;x<W;x+=45)if(NOTBTN(x,y)){TX(x,y);T[0].x=x;T[0].y=y;tdown(&T[0]);T[0].x+=150;tmove(&T[0]);tup(&T[0]);}
  PHNONE("locked: other touches send nothing");CK("locked: the PIN pad cannot be used meanwhile",pinl==0&&ui==1);NOINPUT("locked: nothing reaches the terminal");
  CALLTAP(1);CK("Answer answers that call",!strcmp(PHGOT(),"ANSWER 2"));
@@ -347,8 +347,20 @@ SW("\033[?1000l\033[?1006l");TX(300,400);NOINPUT("no click if the program did no
   uint32_t p2=((uint32_t*)(fb+(size_t)(y4+20)*ST))[x4+w4/2];CK("off: Speaker button dark again",p2==p0);CK("speaker off reported",pspk==0&&pmuted==0);
   PHS("P 1 0 7\nC 2 3 2 3 8 6045550001\n");CK("a bad speaker field is ignored",pspk==0);
   PHS("P 1 0\nC 2 3 2 3 9 6045550001\n");CK("an older service (no speaker field) still works",pspk==0&&cs==2);}
- setpower(0);setpower(1);CK("screen off and on during a call: call screen, still locked",cs==2&&ui==1&&on);{int x_,y_,w_,h_;cbox(3,&x_,&y_,&w_,&h_);uint32_t px_=((uint32_t*)(fb+(size_t)(y_+20)*ST))[x_+w_/2];CK("and it shows the call (End button), not the PIN pad",(px_&255)>140&&((px_>>8)&255)<80);}
- CALLTAP(3);CK("End ends the call",!strcmp(PHGOT(),"END 2"));PHS("P 1 0\n");CK("after the call: the lock screen again",cs==0&&ui==1);
+ /* the in-call keypad: Keypad opens it, each key sends a tone (DTMF), Hide closes it; locked stays locked */
+ {int x5,y5,w5,h5,xb,yb,wb,hb,ov=0;CK("Keypad button exists in a call",cbox(5,&x5,&y5,&w5,&h5));for(int b=2;b<=4;b++)if(b!=5&&cbox(b,&xb,&yb,&wb,&hb)&&!(x5>=xb+wb||xb>=x5+w5||y5>=yb+hb||yb>=y5+h5))ov++;CK("Keypad overlaps no other button",!ov);
+  PHGOT();CALLTAP(5);CK("Keypad opens the keypad",ckp==1);PHNONE("opening the keypad sends nothing");CK("Mute and Speaker are not there meanwhile",!cbox(2,&xb,&yb,&wb,&hb)&&!cbox(4,&xb,&yb,&wb,&hb)&&cbox(3,&xb,&yb,&wb,&hb));
+  {int ov2=0;for(int b=6;b<CB_N;b++){int xa,ya,wa,ha;if(!cbox(b,&xa,&ya,&wa,&ha)){ov2++;continue;}for(int c=b+1;c<CB_N;c++)if(cbox(c,&xb,&yb,&wb,&hb)&&!(xa>=xb+wb||xb>=xa+wa||ya>=yb+hb||yb>=ya+ha))ov2++;if(cbox(3,&xb,&yb,&wb,&hb)&&!(xa>=xb+wb||xb>=xa+wa||ya>=yb+hb||yb>=ya+ha))ov2++;if(xa<0||ya<TOPY||xa+wa>W||ya+ha>H)ov2++;}CK("keys, Hide and End do not overlap and are on screen",!ov2);}
+  CALLTAP(10);CK("key 5 sends a tone",!strcmp(PHGOT(),"DTMF 5"));CALLTAP(17);CK("key # sends a tone",!strcmp(PHGOT(),"DTMF #"));CALLTAP(15);CK("key * sends a tone",!strcmp(PHGOT(),"DTMF *"));CK("the keys sent are shown",!strcmp(dtmf,"5#*"));
+  CK("still locked, the PIN untouched",ui==1&&pinl==0);shot("incall-keypad.png");
+  {int xk,yk,wk,hk;cbox(6,&xk,&yk,&wk,&hk);uint32_t q=((uint32_t*)(fb+(size_t)(yk+hk/2)*ST))[xk+wk/2-80];CK("the keys are drawn (frosted glass, not the bare wallpaper)",!wall||!wcall||q!=wcall[(size_t)(yk+hk/2)*W+xk+wk/2-80]);}
+  for(int i=0;i<30;i++){CALLTAP(6+i%12);}while(*PHGOT());CK("only the last 20 keys are kept",strlen(dtmf)==20);
+  for(int y=0;y<H;y+=45)for(int x=0;x<W;x+=45)if(NOTBTN(x,y))TX(x,y);PHNONE("keypad open: other touches send nothing");CK("and it stays open, locked",ckp==1&&ui==1);
+  CALLTAP(18);CK("Hide closes it",ckp==0&&cbox(2,&xb,&yb,&wb,&hb)&&cbox(4,&xb,&yb,&wb,&hb));PHNONE("hiding sends nothing");
+  {uint8_t*a_=snap();drawcall(1);uint8_t*b_=snap();CK("closed: exactly the call screen again",!memcmp(a_,b_,(size_t)ST*H));free(a_);free(b_);}
+  CALLTAP(5);CK("open again",ckp==1);}
+ setpower(0);setpower(1);CK("screen off and on during a call: call screen, still locked",cs==2&&ui==1&&on);{int x_,y_,w_,h_;cbox(3,&x_,&y_,&w_,&h_);uint32_t px_=((uint32_t*)(fb+(size_t)(y_+20)*ST))[x_+w_/2];CK("and it shows the call (End button, red), not the PIN pad",(px_&255)>140&&(px_&255)>((px_>>8)&255)+80);}
+ CK("End is there with the keypad open",ckp==1);CALLTAP(3);CK("End ends the call",!strcmp(PHGOT(),"END 2"));PHS("P 1 0\n");CK("after the call: the lock screen again",cs==0&&ui==1);CK("the next call starts without the keypad or its keys",!ckp&&!dtmf[0]);
  {uint8_t*a=snap();drawpin();uint8_t*b=snap();CK("and it is the normal lock screen",!memcmp(a,b,(size_t)ST*H));free(a);free(b);}
  /* a call rings in while the screen is off */
  setpower(0);PHS("P 1 0\nC 3 2 2 3 -1 6045550002\n");CK("incoming call turns the screen on, still locked",on&&ui==1&&cs==1);shot("incoming-wake.png");{uint8_t*a_=snap();drawcall(1);uint8_t*b_=snap();size_t d_=0;while(d_<(size_t)ST*H&&a_[d_]==b_[d_])d_++;CK("woken by a call: exactly the call screen, nothing of the lock screen",d_==(size_t)ST*H);if(d_<(size_t)ST*H)printf("   first difference at y %zu\n",d_/ST);free(a_);free(b_);}PHS("P 2 0\n");CK("missed: back to the lock screen",cs==0&&ui==1&&pmissed==2);
@@ -390,8 +402,8 @@ SW("\033[?1000l\033[?1006l");TX(300,400);NOINPUT("no click if the program did no
   PHS("P 0 0\n");CK("20,000 random reports: still sane",cs==0&&npc==0&&pmissed==0);}
  /* random touches while locked with a call ringing in: never unlocks, only call commands */
  strcpy(pin,"1234");pinl=4;storepin();wipe();lock();PHS("P 0 0\nC 7 2 2 3 -1 6045550006\n");{unsigned sd=5;int esc=0,odd=0;for(int i=0;i<20000;i++){struct touch*t=&T[rand_r(&sd)%3];t->x=rand_r(&sd)%W;t->y=rand_r(&sd)%H;if(!t->down)tdown(t);else if(rand_r(&sd)%2)tmove(t);else tup(t);
-  if(i%1000==0)PHS(i%2000?"P 0 0\nC 7 3 2 3 1 6045550006\n":"P 0 0\nC 7 2 2 3 -1 6045550006\n");if(ui!=1)esc++;char*g=PHGOT();if(*g&&strncmp(g,"ANSWER 7",8)&&strncmp(g,"END 7",5)&&strncmp(g,"MUTE",4))odd++;}
-  CK("20,000 random touches during a call: never unlocked",!esc);CK("and only Answer, End or Mute were ever sent",!odd);}
+  if(i%1000==0)PHS(i%2000?"P 0 0\nC 7 3 2 3 1 6045550006\n":"P 0 0\nC 7 2 2 3 -1 6045550006\n");if(ui!=1)esc++;char*g=PHGOT();if(*g&&strncmp(g,"ANSWER 7",8)&&strncmp(g,"END 7",5)&&strncmp(g,"MUTE",4)&&strncmp(g,"SPEAKER",7)&&strncmp(g,"DTMF ",5)){if(odd<3)printf("   sent: %s\n",g);odd++;}}
+  CK("20,000 random touches during a call: never unlocked",!esc);CK("and only Answer, End, Mute, Speaker or a key tone were ever sent",!odd);}
  PHS("P 0 0\n");close(ph);phread();CK("service gone: no call",cs==0&&phfd<0);unlink(PIN_FILE);fails=0;until=0;ui=0;leave();setpage(PG_HOME);}
  /* signal meters: Wi-Fi from wlan0's state and /proc/net/wireless, cell from altos-phoned's "S BARS RAT" line */
  {
@@ -527,7 +539,7 @@ SW("\033[?1000l\033[?1006l");TX(300,400);NOINPUT("no click if the program did no
  chmod(WALL_FILE,0600);wmade=-1;redraw();{uint32_t q=((uint32_t*)(fb+(size_t)1862*ST))[W/2]&0xffffff;CK("the photo, darkened and filling the screen, behind the home screen",wok&&q==(px(150,120,30)&0xffffff)&&(((uint32_t*)(fb+(size_t)(H-1)*ST))[0]&0xffffff)==(px(150,120,30)&0xffffff));}shot("home-photo.png");
  wall=2;wmade=-1;tunread=3;bannert=0;redraw();shot("home-aurora.png");
  {uint32_t q=((uint32_t*)(fb+(size_t)1860*ST))[20]&0xffffff;CK("home: wallpaper between the tiles",q!=(px(20,20,19)&0xffffff));}
- setpage(PG_APP);CK("never behind the terminal",!bgon());setpage(PG_SET);CK("nor settings",!bgon());pinscreen(3);CK("nor a PIN change",!bgon());leave();setpage(PG_HOME);cs=1;CK("nor a call",!bgon());cs=0;CK("home: yes",bgon());
+ setpage(PG_APP);CK("never behind the terminal",!bgon());setpage(PG_SET);CK("nor settings",!bgon());pinscreen(3);CK("nor a PIN change",!bgon());leave();setpage(PG_HOME);cs=1;CK("a call: the dimmed copy",bgon()&&bgsrc()==wcall&&wcall);{uint32_t a_=wbuf[(size_t)1000*W+540],b_=wcall[(size_t)1000*W+540];CK("dimmed",(b_&255)<(a_&255)||(a_&255)<20);}ui=2;CK("nor a call during a PIN change",!bgon());ui=0;cs=0;CK("home: yes",bgon());
  /* AltOS 2.0: frosted glass tiles and keys with rounded corners, badges with line icons, Inter text (DejaVu if Inter is missing) */
  {CK("2.0: the Inter faces load",ifc[IF_THIN]&&ifc[IF_REG]&&ifc[IF_MED]&&ifc[IF_SEMI]);
   wall=1;wmade=-1;tunread=0;pmissed=0;setpage(PG_HOME);redraw();shot("home-dusk.png");CK("2.0: Dusk makes the blurred copy and the home background",wok&&wblur&&whome);

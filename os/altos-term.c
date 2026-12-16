@@ -305,7 +305,8 @@ static long now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); r
    it is checked like a photo (root, 0600, exact size) and darkened so white text stays readable. ---- */
 #define WALLS 4 /* 0 plain, 1..3 built in, WALLS: the photo */
 static const char *wallname[] = {"Plain", "Dusk", "Aurora", "Night", "Photo"};
-static uint32_t *wbuf, *wblur, *whome; static int wmade = -1, wok; /* wblur: the wallpaper blurred (behind frosted glass); whome: with the tiles' shadows */
+static uint32_t *wbuf, *wblur, *whome, *wcall, *wcblur; static int wmade = -1, wok; /* wcall, wcblur: dimmed copies behind the call screen */
+ /* wblur: the wallpaper blurred (behind frosted glass); whome: with the tiles' shadows */
 static double wlen(double x, double y) { double s = x * x + y * y, r = s > 1 ? s / 2 : 1; for (int i = 0; i < 12; i++) r = (r + s / r) / 2; return s ? r : 0; }
 static int wphoto(void) { /* the photo, scaled and cropped to fill the screen (smoothly), darkened; 0 if there is no usable file */
   int d = open(WALL_FILE, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK); struct stat st; uint32_t h[3]; uint8_t *img = 0; int ok = 0; if (d < 0) return 0;
@@ -376,14 +377,17 @@ static void wmake(void) { /* (re)draw the wallpaper into wbuf when the choice ch
     if (x >= W - 3 || y >= H * 3 / 5) continue; for (int j = 0; j < s; j++) for (int k = 0; k < s; k++) wbuf[(size_t)(y + j) * W + x + k] = px(l, l, l + 20 > 255 ? 255 : l + 20); }
   wok = 1; wglass();
 }
-static int bgon(void) { return wall && wok && !cs && ((ui == 1) || (!ui && page == PG_HOME)); }
+static int bgon(void) { return wall && wok && (cs ? ui == 0 || ui == 1 : (ui == 1) || (!ui && page == PG_HOME)); } /* a call: the dimmed copy */
 static int box(int pg, int i, int *x, int *y, int *w, int *h);
 static void wglass(void) { /* after a new wallpaper: its blurred copy for frosted glass, and the home screen's copy with the tiles' soft shadows */
   if (!wblur) wblur = malloc((size_t)W * H * 4); if (!whome) whome = malloc((size_t)W * H * 4);
   if (wblur) gblur(wbuf, wblur, 18);
   if (whome) { memcpy(whome, wbuf, (size_t)W * H * 4); for (int i = 0; i < NT; i++) { int x, y, w, h; box(PG_HOME, i, &x, &y, &w, &h); rrshadow(whome, W, x, y + 22, w, h, 56, 56, 72); } }
+  if (!wcall) wcall = malloc((size_t)W * H * 4); if (!wcblur) wcblur = malloc((size_t)W * H * 4);
+  for (int k = 0; k < 2; k++) { const uint32_t *a = k ? wblur : wbuf; uint32_t *d = k ? wcblur : wcall; if (!a || !d) continue; /* 45 % of (11, 8, 18) over it */
+    for (size_t i = 0; i < (size_t)W * H; i++) { uint32_t c = a[i]; d[i] = px(((c >> v.red.offset & 255) * 141 + 11 * 115) >> 8, ((c >> v.green.offset & 255) * 141 + 8 * 115) >> 8, ((c >> v.blue.offset & 255) * 141 + 18 * 115) >> 8); } }
 }
-static const uint32_t *bgsrc(void) { return !bgon() ? 0 : !ui && page == PG_HOME && whome ? whome : wbuf; }
+static const uint32_t *bgsrc(void) { return !bgon() ? 0 : cs ? (wcall ? wcall : wbuf) : !ui && page == PG_HOME && whome ? whome : wbuf; }
 static void bgfill(int x, int y, int w, int h) { /* the background of the home or lock screen: wallpaper or plain */
   if (!bgon()) { rect(x, y, w, h, 20, 20, 19); return; }
   const uint32_t *s = bgsrc();
@@ -391,7 +395,7 @@ static void bgfill(int x, int y, int w, int h) { /* the background of the home o
   for (int j = 0; j < h; j++) memcpy((uint32_t *)(fb + (size_t)(y + j) * ST) + x, s + (size_t)(y + j) * W + x, (size_t)(w > 0 ? w : 0) * 4);
 }
 /* frosted glass over the home or lock screen: the blurred wallpaper, or the plain background */
-static struct gpaint glass(int r, int g, int b, int a) { struct gpaint p = gsolid(r, g, b, a); if (bgon() && wblur) p.src = wblur; else p.flat = (int)px(20, 20, 19); return p; }
+static struct gpaint glass(int r, int g, int b, int a) { struct gpaint p = gsolid(r, g, b, a); if (bgon() && wblur) p.src = cs && wcblur ? wcblur : wblur; else p.flat = (int)px(20, 20, 19); return p; }
 static void glassbox(int x, int y, int w, int h, int R, int a, int edge) { /* a frosted panel with a lit edge */
   struct gpaint p = glass(255, 255, 255, a); rrpaint(x, y, w, h, R, &p); rrstroke(x, y, w, h, R, 3, 255, 255, 255, edge * 7 / 4, edge * 2 / 3); }
 #define BG3 (bgon() ? -1 : 20), (bgon() ? -1 : 20), (bgon() ? -1 : 19) /* text background: blend with the wallpaper, or plain */
@@ -1056,38 +1060,83 @@ static void phact(int i) { /* a released tap on the phone page */
   struct recent rc[3]; int n = recents(rc, 3); if (i - P_REC < n) { snprintf(dnum, sizeof dnum, "%.19s", rc[i - P_REC].num); pmsg[0] = 0; }
   drawphitem(i, 0); drawnumber();
 }
-/* call screen buttons: 0 decline, 1 answer (ringing in); 2 mute, 3 end, 4 speaker (in a call) */
+/* call screen buttons: 0 decline, 1 answer (ringing in); 2 mute, 3 end, 4 speaker, 5 keypad (in a call); with the keypad open:
+   6..17 the keys 1-9 * 0 #, 18 hide (Mute, Keypad and Speaker are not there then; End stays). */
+#define CB_N 19
+static int ckp; static char dtmf[24]; /* ckp: the in-call keypad is open; dtmf: the keys sent in this call, last 20 */
 static int cbox(int b, int *x, int *y, int *w, int *h) {
   if (cs == 1 && (b == 0 || b == 1)) { *x = b ? 590 : 90; *y = 1650; *w = 400; *h = 220; return 1; }
-  if (cs == 2 && (b == 2 || b == 4)) { *x = b == 2 ? 150 : 630; *y = 1300; *w = 300; *h = 200; return 1; }
-  if (cs == 2 && b == 3) { *x = 340; *y = 1650; *w = 400; *h = 220; return 1; }
+  if (cs != 2) return 0;
+  if (b == 3) { *x = 340; *y = 1650; *w = 400; *h = 220; return 1; }
+  if (!ckp && (b == 2 || b == 4 || b == 5)) { *x = b == 2 ? 90 : b == 5 ? 390 : 690; *y = 1300; *w = 300; *h = 200; return 1; }
+  if (ckp && b >= 6 && b <= 17) { *x = 90 + (b - 6) % 3 * 310; *y = 610 + (b - 6) / 3 * 215; *w = 280; *h = 200; return 1; }
+  if (ckp && b == 18) { *x = 760; *y = 1680; *w = 260; *h = 160; return 1; }
   return 0;
 }
-static int cbtn(int x, int y) { for (int b = 0; b < 5; b++) { int bx, by, bw, bh; if (cbox(b, &bx, &by, &bw, &bh) && x >= bx && x < bx + bw && y >= by && y < by + bh) return b; } return -1; }
+static int cbtn(int x, int y) { for (int b = 0; b < CB_N; b++) { int bx, by, bw, bh; if (cbox(b, &bx, &by, &bw, &bh) && x >= bx && x < bx + bw && y >= by && y < by + bh) return b; } return -1; }
+static void ccircle(int cx, int cy, int D, int red, int down) { /* Decline / End (red) and Answer (green): a round gradient button */
+  int k = down ? 200 : 256; /* pressed: darker */
+  rrfill(cx - D / 2, cy - D / 2 + 14, D, D, D / 2, 0, 0, 0, 60); /* its shadow */
+  if (red) rrgrad(cx - D / 2, cy - D / 2, D, D, D / 2, 255 * k >> 8, 122 * k >> 8, 107 * k >> 8, 216 * k >> 8, 57 * k >> 8, 43 * k >> 8, 256);
+  else rrgrad(cx - D / 2, cy - D / 2, D, D, D / 2, 95 * k >> 8, 209 * k >> 8, 139 * k >> 8, 46 * k >> 8, 158 * k >> 8, 94 * k >> 8, 256);
+  rrstroke(cx - D / 2, cy - D / 2, D, D, D / 2, 3, 255, 255, 255, 64, 0);
+}
 static void drawcbtn(int b, int down) {
   int x, y, w, h; if (!cbox(b, &x, &y, &w, &h)) return;
-  int red = b == 0 || b == 3, grn = b == 1, mut = (b == 2 && pmuted) || (b == 4 && pspk); /* lit while on */
-  int r = red ? 170 : grn ? 46 : mut ? 234 : 46, g = red ? 50 : grn ? 150 : mut ? 230 : 45, bl = red ? 40 : grn ? 84 : mut ? 222 : 42;
-  if (down) { r = r * 3 / 4; g = g * 3 / 4; bl = bl * 3 / 4; }
-  static const char *l[] = {"Decline", "Answer", "Mute", "End", "Speaker"};
-  rrectr(x, y, w, h, h / 2, r, g, bl); utext(b == 2 && pmuted ? "Muted" : l[b], x + w / 2, y + h / 2, 44, mut ? 30 : 240, mut ? 30 : 240, mut ? 30 : 236, r, g, bl, 0); dirty = 1;
+  bgfill(x, y, w, h); dirty = 1;
+  if (b <= 1 || b == 3) { /* Decline, Answer, End: a red or green circle and its name under it */
+    static const char *l[] = {"Decline", "Answer", "", "End"};
+    int cx = x + w / 2, cy = y + 92; ccircle(cx, cy, 184, b != 1, down);
+    giconc(b == 1 ? IC_CALL : IC_ENDC, cx, cy, 255, 255, 255, 256); itext(l[b], cx, y + 205, 34, IF_MED, 244, 241, 250, 236, 0); return; }
+  if (b >= 2 && b <= 5) { /* Mute, Speaker, Keypad: round glass, filled white while on */
+    int on_ = (b == 2 && pmuted) || (b == 4 && pspk), cx = x + w / 2, cy = y + 78, D = 156;
+    if (on_) { rrfill(cx - D / 2, cy - D / 2, D, D, D / 2, down ? 200 : 244, down ? 196 : 241, down ? 206 : 250, 256); }
+    else glassbox(cx - D / 2, cy - D / 2, D, D, D / 2, down ? 60 : 26, 40);
+    int ic = b == 2 ? (pmuted ? IC_MICOFF : IC_MIC) : b == 4 ? IC_SPK : IC_KEYS; giconc(ic, cx, cy, on_ ? 36 : 255, on_ ? 26 : 255, on_ ? 54 : 255, 256);
+    itext(b == 2 ? (pmuted ? "Muted" : "Mute") : b == 4 ? "Speaker" : "Keypad", cx, y + 186, 32, IF_MED, 244, 241, 250, 236, 0); return; }
+  if (b == 18) { itext("Hide", x + w / 2, y + h / 2, 40, IF_MED, down ? 150 : 201, down ? 130 : 182, down ? 190 : 242, 256, 0); return; }
+  { static const char *lt[] = {"", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ", "", "+", ""}; /* a key: 1-9 * 0 # */
+    int i = b - 6, cx = x + w / 2, cy = y + h / 2, D = 188; char l[2] = {"123456789*0#"[i], 0};
+    glassbox(cx - D / 2, cy - D / 2, D, D, D / 2, down ? 64 : 24, 40);
+    itext(l, cx, lt[i][0] ? cy - 14 : cy, 78, IF_LIGHT, 244, 241, 250, 256, 0); if (lt[i][0]) itext(lt[i], cx, cy + 50, 24, IF_SEMI, 244, 241, 250, 150, 0); }
 }
 /* ringing in: incoming or waiting, or an incoming call the modem is still setting up (it may report that first) */
 static struct pcall *ring(void) { for (int i = 0; i < npc; i++) if (pc[i].state == 2 || pc[i].state == 7 || (pc[i].dir == 2 && (pc[i].state == 10 || pc[i].state == 4))) return &pc[i]; return 0; }
 static struct pcall *active(void) { for (int i = 0; i < npc; i++) if (pc[i].state != 2 && pc[i].state != 7) return &pc[i]; return npc ? &pc[0] : 0; }
+static void initials(const char *nm_, char *o) { /* "Alex Rivera" -> "AR"; one word -> its first letter (ASCII letters and digits only) */
+  int k = 0, start = 1; for (const char *c = nm_; *c && k < 2; c++) { int al = (*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9');
+    if (al && start) o[k++] = *c >= 'a' && *c <= 'z' ? *c - 32 : *c; start = *c == ' '; }
+  if (!k) o[k++] = '#'; o[k] = 0; }
+static void fittext(const char *t, int cy, int size, int wt, int r, int g, int b, int a) { /* centred, smaller until it fits the width */
+  while (size > 30 && itextw(t, size, wt) > W - 120) size -= 4; itext(t, W / 2, cy, size, wt, r, g, b, a, 0); }
 static void drawcall(int full) {
   if (!cs || ui == 6) return;
   struct pcall *c = cs == 1 ? ring() : active(); if (!c) return;
-  if (full) { rect(0, 0, W, H, 20, 20, 19); status(1); }
-  else rect(0, 360, W, 360, 20, 20, 19);
   const char *who = c->num[0] && strcmp(c->num, "-") ? c->num : 0, *nm_ = who ? cname(who) : 0;
-  if (nm_) { utext(nm_, W / 2, 440, fitsize(nm_, 80), 240, 238, 230, 20, 20, 19, 0); utext(who, W / 2, 525, 36, 165, 160, 150, 20, 20, 19, 0); }
-  else utext(who ? who : "Unknown number", W / 2, 460, 80, 240, 238, 230, 20, 20, 19, 0);
   char st[40]; static const char *nm[] = {"", "Calling\xe2\x80\xa6", "Incoming call", "", "Calling\xe2\x80\xa6", "Ringing\xe2\x80\xa6", "On hold", "Call waiting", "Ending\xe2\x80\xa6", "Ended", "Calling\xe2\x80\xa6"};
   if (c->state == 3 && c->secs >= 0) snprintf(st, 40, "%d:%02d", c->secs / 60, c->secs % 60); else snprintf(st, 40, "%s", c->state >= 0 && c->state <= 10 ? nm[c->state] : "");
-  utext(st, W / 2, 600, 44, 165, 160, 150, 20, 20, 19, 0);
-  if (ui == 1) utext("Locked", W / 2, 680, 30, 110, 108, 102, 20, 20, 19, 0);
-  if (full) for (int b = 0; b < 5; b++) drawcbtn(b, 0);
+  if (full) { wmake(); bgfill(0, 0, W, H); status(1); }
+  if (cs == 2 && ckp) { /* the keypad: who and how long at the top, then the keys sent */
+    bgfill(0, 150, W, 380);
+    fittext(nm_ ? nm_ : who ? who : "Unknown number", 200, 56, IF_MED, 244, 241, 250, 256); itext(st, W / 2, 268, 36, IF_MED, 201, 182, 242, 256, 0);
+    if (dtmf[0]) { char sp[48]; int k = 0; for (int i = 0; dtmf[i] && k < 46; i++) { if (i) sp[k++] = ' '; sp[k++] = dtmf[i]; } sp[k] = 0; fittext(sp, 396, 94, IF_LIGHT, 244, 241, 250, 256); }
+    itext("Each key is sent as a tone", W / 2, 488, 30, IF_REG, 244, 241, 250, 158, 0);
+  } else {
+    if (full) { /* the avatar: initials on a purple circle; ringing: two faint rings round it */
+      int cx = W / 2, cy = cs == 1 ? 470 : 450, D = cs == 1 ? 300 : 266; char in[4]; initials(nm_ ? nm_ : "", in);
+      if (cs == 1) for (int k = 2; k >= 1; k--) { int R = D + k * 70; rrstroke(cx - R / 2, cy - R / 2, R, R, R / 2, 3, 201, 182, 242, 90 / k, 90 / k); }
+      rrfill(cx - D / 2, cy - D / 2 + 16, D, D, D / 2, 0, 0, 0, 56);
+      rrgrad(cx - D / 2, cy - D / 2, D, D, D / 2, 167, 132, 236, 118, 82, 196, 256); rrstroke(cx - D / 2, cy - D / 2, D, D, D / 2, 3, 255, 255, 255, 70, 0);
+      itext(in, cx, cy, D * 36 / 100, IF_SEMI, 255, 255, 255, 256, 0); }
+    int y0 = cs == 1 ? 720 : 680; bgfill(0, y0, W, 1180 - y0);
+    if (nm_) { fittext(nm_, y0 + 70, 92, IF_LIGHT, 244, 241, 250, 256); itext(who, W / 2, y0 + 158, 40, IF_REG, 244, 241, 250, 184, 0); }
+    else fittext(who ? who : "Unknown number", y0 + 70, 92, IF_LIGHT, 244, 241, 250, 256);
+    itext(st, W / 2, y0 + 226, 40, IF_MED, 201, 182, 242, 256, 0);
+    if (ui == 1) { int tw = itextw("Locked", 30, IF_MED) + 110, px_ = W / 2 - tw / 2, py = y0 + 290; glassbox(px_, py, tw, 66, 33, 22, 34);
+      giconc(IC_LOCK, px_ + 46, py + 33, 244, 241, 250, 220); itext("Locked", px_ + 80, py + 33, 30, IF_MED, 244, 241, 250, 220, 1); }
+    if (cs == 1 && full) itext("Volume keys silence the ring", W / 2, 1560, 30, IF_REG, 244, 241, 250, 150, 0);
+  }
+  if (full) for (int b = 0; b < CB_N; b++) drawcbtn(b, 0);
   dirty = 1;
 }
 static void phconnect(void) { /* the call service may start after us or restart; try again every 5 s */
@@ -1102,7 +1151,7 @@ static void phstate(void) { /* after a new report: switch screens when the call 
   if (ui == 6) return;
   if (!cs && was && cblank && !on) setpower(1); /* the call ended while its screen was off */
   if (cs != was) {
-    cgen++; dropt();
+    cgen++; dropt(); ckp = 0; dtmf[0] = 0; /* a new call starts without the keypad */
     if (cs && !was) { if (ui >= 2) { wipe(); explicit_bzero(pin1, sizeof pin1); msg[0] = 0; ui = 0; } vblock(); if (mtalk("playpause\n", M_IFPLAYING) == 1) mcall = 1; }
     if (!cs && was && mcall) { mcall = 0; mtalk("playpause\n", M_IFPAUSED); } /* the music we paused for the call goes on */
     if (cs == 1 && !on) setpower(1); /* a call ringing in always wakes the screen, whatever state came before */
@@ -1185,6 +1234,9 @@ static void callup(struct touch *t) { /* a released tap on the call screen */
   struct pcall *c = b <= 1 ? ring() : active(); char m[24];
   if (b == 2) { phsend(pmuted ? "MUTE off" : "MUTE on"); return; }
   if (b == 4) { phsend(pspk ? "SPEAKER off" : "SPEAKER on"); return; }
+  if (b == 5 || b == 18) { ckp = b == 5; drawcall(1); return; } /* open or hide the keypad */
+  if (b >= 6 && b <= 17) { char k = "123456789*0#"[b - 6], m2[12]; size_t l = strlen(dtmf); if (l >= 20) { memmove(dtmf, dtmf + 1, l); l--; }
+    dtmf[l] = k; dtmf[l + 1] = 0; snprintf(m2, sizeof m2, "DTMF %c", k); phsend(m2); drawcall(0); return; }
   if (!c) return; snprintf(m, 24, "%s %d", b == 1 ? "ANSWER" : "END", c->id); phsend(m);
 }
 /* ---- the cheat sheet (Cheat sheet tile): CHEAT_FILE, a small Markdown file, read when the tile is tapped and shown
