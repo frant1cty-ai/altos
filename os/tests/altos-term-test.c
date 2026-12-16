@@ -22,6 +22,7 @@ static int nalert, alevel, ncont;
 #define WLAN_STATE "./operstate"
 #define WIRELESS_FILE "./wireless"
 #define CHEAT_FILE "./cheat.md"
+#define CLIP_FILE "./clip"
 #define main altos_main
 #include "altos-term.c"
 #undef main
@@ -565,6 +566,84 @@ SW("\033[?1000l\033[?1006l");TX(300,400);NOINPUT("no click if the program did no
   CK("and shown on the other page",shown==0&&v.yoffset==0&&!memcmp(sv_,fb,P_)&&((uint32_t*)(sv_+P_))[0]==px(1,2,3));
   npg=1;rect(0,0,W,H,7,8,9);present();CK("one page only: copied and shown at once",shown==0&&!memcmp(sv_,fb,P_));
   scr=0;npg=1;shown=0;fbd=fd0_;free(sv_);redraw();}
+}
+/* copy and paste */
+{char b_[4096];while(read(pp[0],b_,4096)>0);}
+setpage(PG_APP);if(hidden)relayout(0);
+#define CX(c_) (x0()+(c_)*CW+CW/2)
+#define CY(r_) (TOPY+(r_)*CH+CH/2)
+#define LP(x_,y_) do{T[0].x=(x_);T[0].y=(y_);tdown(&T[0]);T[0].t-=600;ttick();}while(0)
+#define UP0() tup(&T[0])
+#define BTN(k_) do{int bx_=barx+16;for(int i_=0;i_<barn;i_++){if(barb[i_]==(k_)){T[1].x=bx_+bwid(k_)/2;T[1].y=bary+BARH/2;tdown(&T[1]);tup(&T[1]);break;}bx_+=bwid(barb[i_]);}}while(0)
+#define PXAT(x_,y_) (((uint32_t*)(fb+(size_t)(y_)*ST))[x_])
+#define CLIPIS(s_) clipis(s_)
+#define SETCLIP(s_,m_) do{unlink(CLIP_FILE);int d_=open(CLIP_FILE,O_WRONLY|O_CREAT|O_TRUNC,0600);if(write(d_,s_,sizeof s_-1)<0){}close(d_);chmod(CLIP_FILE,m_);}while(0)
+{ SW("\033[2J\033[Hcopy me please\r\nsecond line here\r\n");
+  size_t to_=(size_t)TOPY*ST,tn_=(size_t)(KBY-TOPY)*ST; VTermRect all_={0,ROWS,0,COLS};
+  uint8_t*clean_=snap();
+  T[0].x=CX(5);T[0].y=CY(0);tdown(&T[0]);T[0].t-=300;ttick();CK("copy: a 0.3 s touch selects nothing",!selon);
+  T[0].t-=300;ttick();CK("copy: a long press selects the word under the finger",selon==1&&sa.row==0&&sb.row==0&&sa.col==5&&sb.col==6);
+  NOINPUT("copy: the long press sends nothing to the program");
+  CK("copy: the word is drawn purple",PXAT(CX(5),TOPY+CH-3)==px(ACRD,ACGD,ACBD)&&PXAT(CX(3),TOPY+CH-3)!=px(ACRD,ACGD,ACBD));
+  T[0].x+=8;T[0].y+=6;tmove(&T[0]);CK("copy: a trembling finger keeps the word",sa.col==5&&sb.col==6);
+  UP0();CK("copy: letting go shows the bar with Copy, Paste and Select all",selbar==1&&barn==3&&barb[0]==0&&bary>=TOPY&&bary+BARH<=KBY);shot("copy-bar.png");
+  NOINPUT("copy: letting go sends nothing either");
+  unlink(CLIP_FILE);BTN(0);
+  {char c_[64]="";int d_=open(CLIP_FILE,O_RDONLY),k_=d_<0?0:read(d_,c_,63);if(k_<0)k_=0;c_[k_]=0;if(d_>=0)close(d_);struct stat st_;stat(CLIP_FILE,&st_);
+   CK("copy: Copy puts the word on the clipboard, root only",!strcmp(c_,"me")&&(st_.st_mode&0777)==0600);}
+  CK("copy: then the selection goes and \"Copied\" shows",!selon&&selbar==2&&barn==1);shot("copy-copied.png");
+  seltoast-=2000;ttick();CK("copy: \"Copied\" goes by itself",!selbar);
+  uint8_t*a_=snap();damage(all_,0);uint8_t*b_=snap();CK("copy: the bar and the purple leave no trace",!memcmp(a_+to_,b_+to_,tn_)&&!memcmp(a_+to_,clean_+to_,tn_));free(a_);free(b_);
+  /* a drag after the long press moves the end, across lines */
+  LP(CX(1),CY(0));T[0].x=CX(5);T[0].y=CY(1);tmove(&T[0]);UP0();BTN(0);
+  {char c_[64]="";int d_=open(CLIP_FILE,O_RDONLY),k_=d_<0?0:read(d_,c_,63);if(k_<0)k_=0;c_[k_]=0;if(d_>=0)close(d_);CK("copy: dragging selects across lines, a newline between them",!strcmp(c_,"copy me please\nsecond"));}
+  seltoast-=2000;ttick();
+  /* the ends can be dragged after letting go */
+  LP(CX(7),CY(1));UP0();T[1].x=x0()+7*CW+4;T[1].y=CY(1);tdown(&T[1]);CK("copy: touching the start of a selection takes hold of it",T[1].text==7&&!selbar);
+  T[1].x=CX(0);T[1].y=CY(1);tmove(&T[1]);tup(&T[1]);T[1].x=x0()+11*CW-4;T[1].y=CY(1);tdown(&T[1]);T[1].x=CX(15);tmove(&T[1]);tup(&T[1]);
+  {char c_[64];seltext(c_,64);CK("copy: both ends drag",!strcmp(c_,"second line here")&&selbar==1);}
+  /* a long line that runs on into the next row is one line */
+  {char l_[200];memset(l_,'a',COLS);memcpy(l_+COLS,"bb\r\n",5);vterm_input_write(vt,l_,COLS+4);vterm_screen_flush_damage(vs);}
+  {int tl_=open(TAP_FILE,O_RDWR|O_CREAT,0600);flock(tl_,LOCK_EX);SW("\033[?1000h\033[?1006h");T[1].x=CX(3);T[1].y=CY(5);tdown(&T[1]);tup(&T[1]);CK("copy: a tap beside the selection drops it",!selon&&!selbar);NOINPUT("copy: and reaches nothing, even in Texts (which takes taps)");
+   tdown(&T[1]);tup(&T[1]);{char b_[64];CK("copy: the next tap reaches Texts again",read(pp[0],b_,64)>0);}SW("\033[?1000l\033[?1006l");close(tl_);}
+  LP(CX(3),CY(2));T[0].x=CX(1);T[0].y=CY(3);tmove(&T[0]);UP0();
+  {char c_[200],w_[200];seltext(c_,200);memset(w_,'a',COLS);strcpy(w_+COLS,"bb");CK("copy: a wrapped line copies without a newline",!strcmp(c_,w_));}
+  /* wide and accented characters */
+  SW("\033[6;1Hh\xc3\xa9llo \xe6\xbc\xa2\xe5\xad\x97 end");LP(CX(7),CY(5));UP0();
+  {char c_[64];seltext(c_,64);CK("copy: accents and wide characters come out as UTF-8",!strcmp(c_,"\xe6\xbc\xa2\xe5\xad\x97"));}
+  BTN(2);{char c_[400];seltext(c_,400);CK("copy: Select all takes the whole screen",selon==1&&!strncmp(c_,"copy me please\nsecond line here\n",31)&&strstr(c_,"end"));}
+  /* typing drops the selection */
+  {int k_=kbmode;kbmode=1;relayout(0);LP(CX(1),CY(0));UP0();tap('z');expect("copy: typing still types","z");CK("copy: and drops the selection",!selon&&!selbar);kbmode=k_;relayout(0);}
+  /* new output under the bar does not draw over it */
+  LP(CX(1),CY(1));UP0();{uint8_t*m_=snap();char e_[8000];int k_=0;for(int r_=0;r_<ROWS;r_++)k_+=snprintf(e_+k_,8000-k_,"\033[%d;1H%.*s",r_+1,40,"########################################");
+   vterm_input_write(vt,e_,k_);vterm_screen_flush_damage(vs);int same_=1;for(int y_=bary;y_<bary+BARH;y_++)if(memcmp(m_+(size_t)y_*ST+barx*4,fb+(size_t)y_*ST+barx*4,(size_t)barw*4))same_=0;
+   CK("copy: output under the bar does not draw over it",same_);free(m_);
+   selclear();a_=snap();damage(all_,0);b_=snap();CK("copy: and shows once the bar goes",!memcmp(a_+to_,b_+to_,tn_));free(a_);free(b_);}
+  free(clean_);
+  /* paste */
+  SETCLIP("line1\nline2\ttab\033[31mX\x07\xe2\x80\xaey\xc3\n\n",0600);
+  SW("\033[20;1H\033[2K");LP(CX(30),CY(19));CK("paste: a long press on a blank selects nothing but offers the bar",selon==2);UP0();
+  CK("paste: the bar has Paste and Select all",selbar==1&&barn==2&&barb[0]==1);
+  BTN(1);expect("paste: one line for the shell: newline and tab are spaces, no control, invisible or bad characters","line1 line2 tab[31mXy");CK("paste: the bar goes",!selbar&&!selon);
+  SW("\033[?2004h");LP(CX(30),CY(19));UP0();BTN(1);expect("paste: bracketed for a program that asks (Claude), lines kept","\033[200~line1\rline2\ttab[31mXy\033[201~");SW("\033[?2004l");
+  chmod(CLIP_FILE,0666);LP(CX(30),CY(19));UP0();BTN(1);NOINPUT("paste: never from a clipboard anyone can write");shot("paste-off.png");selclear();
+  unlink(CLIP_FILE);symlink("./uiconf",CLIP_FILE);LP(CX(30),CY(19));UP0();BTN(1);NOINPUT("paste: never through a link");selclear();unlink(CLIP_FILE);
+  {int d_=open(CLIP_FILE,O_WRONLY|O_CREAT|O_TRUNC,0600);char z_[CLIP_MAX+1];memset(z_,'x',sizeof z_);if(write(d_,z_,sizeof z_)<0){}close(d_);}
+  LP(CX(30),CY(19));UP0();BTN(1);NOINPUT("paste: never more than 16 KB");selclear();
+  SETCLIP("hello",0600);{char e_[8];int d_=open(CLIP_FILE,O_RDONLY);if(read(d_,e_,5)!=5){}close(d_);}
+  /* the lock */
+  strcpy(pin,"13572468");pinl=8;storepin();wipe();
+  LP(CX(1),CY(0));UP0();lock();CK("lock: the lock drops the selection and the bar",ui==1&&!selon&&!selbar);
+  a_=snap();sa.row=sa.col=0;sb.row=3;sb.col=10;selon=1;selrows(0,ROWS-1);barlayout(1);bary=TOPY+400;selbar=1;barpaint();baract(1);baract(0);b_=snap();
+  CK("lock: nothing of a selection, the bar or a paste reaches the lock screen",!memcmp(a_,b_,(size_t)ST*H));NOINPUT("lock: a paste types nothing while locked");
+  selon=selbar=0;LP(CX(1),CY(0));UP0();CK("lock: a long press on the lock screen selects nothing",!selon&&!selbar&&ui==1);free(a_);free(b_);
+  {const char*q_="13572468";for(;*q_;q_++)PT(*q_=='0'?10:*q_-'1');PT(13);}unlink(PIN_FILE);CK("lock: unlocked again",ui==0);
+  LP(CX(1),CY(0));UP0();setpage(PG_HOME);CK("copy: home drops the selection",!selon&&!selbar);setpage(PG_APP);
+  LP(CX(1),CY(0));UP0();setpower(0);CK("copy: screen off drops it",!selon&&!selbar);setpower(1);
+  SW("\033[2J\033[H\033[38;2;147;112;219m\xe2\x97\x8f\033[0m The Wi-Fi password for the hotspot is in /etc/altos/hotspot.conf.\r\n  To join from the PC, run:\r\n\r\n    sh tools/wifi.sh join AltOS-hotspot\r\n\r\n  Then check it with ping 192.168.43.1\r\n\r\n\033[38;2;150;150;150m> \033[0m");
+  LP(CX(4),CY(4));T[0].x=CX(38);T[0].y=CY(4);tmove(&T[0]);UP0();shot("copy-demo.png");BTN(0);shot("copy-demo-copied.png");seltoast-=2000;ttick();
+  LP(CX(2),CY(8));UP0();shot("paste-demo.png");selclear();
+  unlink(CLIP_FILE);{char b_[4096];while(read(pp[0],b_,4096)>0);}
 }
 int fl=open(TAP_FILE,O_RDWR|O_CREAT,0600);flock(fl,LOCK_EX);SW("\033[?1000h\033[?1006h");srand(1);strcpy(pin,"90817263");pinl=8;storepin();wipe();int esc=0,was=0;for(int i=0;i<FUZZ;i++){struct touch*t=&T[rand()%4];t->x=rand()%W;t->y=rand()%H;if(!t->down)tdown(t);else if(rand()%2)tmove(t);else tup(t);if(i%997==0)setpower(1);if(i%5000==0&&!ui)lock();if(was==1&&ui!=1)esc++;was=ui;if(!haspin())esc++;if(pwr>1)pwr=1;if(ui==6){ui=1;drawpin();}if(i%7==0){t->t-=500;ttick();}char b[4096];while(read(pp[0],b,4096)>0);}
 vend();CK("random touches never escaped the lock",!esc);kill(mp,SIGKILL);waitpid(mp,0,0);unlink(MUSIC_SOCK);unlink(PIN_FILE);printf("fuzz done, failed checks=%d\n",tfail);return tfail!=0;}
