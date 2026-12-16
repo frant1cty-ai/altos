@@ -59,7 +59,7 @@ Written and tested here, NOT installed on the phone yet (2026-12-03):
   `tools/install-photo.sh` (altos-term, altos-texts, altos-photo; no reboot). Tests: `python3 os/photo/test_photo.py`
   (ASan/UBSan, 1,900 mutated images), photo checks in the altos-term test and `os/tests/altos-texts-drive.sh`.
 - Calls (Telus SIM, modem profile Telus_Canada): `altos-phoned` and the `phone` command (`os/calls`). Calls fall back to
-  3G (CSFB); VoLTE does not work. Two-way audio (earpiece + microphone 1), ringtone (`altos-ring` on `hw:0,1`) and
+  3G (CSFB); VoLTE does not work. Two-way audio (earpiece + microphone 1), ringtone (`altos-ring` on `hw:0,1`; the user's own sound once the `ringtone` branch is installed) and
   vibration, missed-call count. Emergency numbers are refused on purpose.
 
 The phone has its own repository in `/root/altos` (last commit `bcea5b2`, plus uncommitted texts work). Bringing its history
@@ -131,6 +131,15 @@ Written and tested here, NOT installed on the phone yet (2026-12-16), branch `co
 - Copy and paste in the terminal page (Claude, Terminal, Texts, Contacts): long press selects, drag adjusts, a Copy / Paste /
   Select all bar; clipboard `/run/altos-clip` (see os/CLAUDE.md for the paste rules). Tests: altos-term 626 checks (39 new; the lock,
   the clipboard owner check, one-line paste and the bar were each broken on purpose and their tests failed). Install: altos-term, reboot.
+Written and tested here, NOT installed on the phone yet (2026-12-16), branch `ringtone` (on `altos-2-all`):
+- The user's own ringtone and text sound: `os/sounds/ringtone.wav` (16 s, from "AltOS Ringtone.ogg") and `os/sounds/notification.wav`
+  (1.4 s, from "AltOS Notification.ogg"), 16-bit stereo 48 kHz (`tools/mksounds.sh RINGTONE NOTIFICATION` converts any file with ffmpeg).
+  Only `os/calls/altos-ring.c` changed: it plays `/usr/share/altos/sounds/ringtone.wav` looped (5 ms fade at the loop) for calls and
+  `notification.wav` once (at most 5 s) for texts, at the same volume levels, falling back to the built-in chime when a file is
+  missing or bad. The buzz keeps its 4 s rhythm. Sound mode is unchanged (altos-phoned and altos-term already pass level 0 for
+  Vibrate and start nothing for Silent). Tests: `python3 os/calls/test_ring.py DIR` (45 checks, ASan/UBSan, output captured with
+  ALSA's file plugin so nothing is heard; mutation-proven). Build: `tools/mkbins.sh` (or just the altos-ring line), install
+  `tools/install-sounds.sh` (altos-ring + the two files), no reboot.
 
 One install for all three (branch `altos-2-all` = altos-2 + speakerphone): `tools/install-all.sh` (altos-term, altos-phoned,
 altos-callaudio, the Inter fonts), then reboot.
@@ -162,7 +171,7 @@ an on-screen Wi-Fi picker, removing Android's 7 leftover folders (`/apex /app-st
   `sh tools/spotify-login.sh` (twice on first start). Needs Premium. `tools/install.sh` installs Spotify and texts/MMS
   over USB (no reboot); run it only with the user's yes.
 - Tests: `unshare -r --map-auto sh tools/uitest.sh build/cc.A6Txtb`, then `sh tools/runui.sh build/ui.log 900`
-  (473 checks plus touch fuzzing); `python3 os/calls/test_phoned.py DIR` (simulated modem, 36 checks); the jail probe
+  (473 checks plus touch fuzzing); `python3 os/calls/test_phoned.py DIR` (simulated modem, 36 checks); `python3 os/calls/test_ring.py DIR` (ringtone and text sound, 45 checks); the jail probe
   `os/tests/jailprobe.c` runs on the phone. Prove each lock rule by breaking a copy on purpose and seeing a test fail.
 - Sound (`/opt/altos-audio/step 1|2|route`): pause `pd-mapper` while loading `q6_pdr` and `q6_notifier`, or the audio
   drivers never see "Q6 is Up". The ALSA tools in `/opt/altos-audio/root` need `ALSA_CONFIG_DIR` and `ALSA_CONFIG_PATH`.
