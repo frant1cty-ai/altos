@@ -4,10 +4,12 @@
    Call audio (earpiece + microphone 1) is switched on only while a call is connected, by altos-callaudio. SPEAKER on|off
    moves it to the loudspeaker and back by restarting altos-callaudio (a short gap in the sound; mute is kept). It can be
    chosen before the call connects, falls back to the earpiece if the speaker route fails, and resets when no call is left.
+   DTMF D (one of 0-9 * #) sends a key tone in the connected call: the modem's continuous DTMF, started and stopped
+   160 ms later (QMI VOICE 0x29 / 0x2A), so menus that want "press 1" work. Refused when no call is connected.
    It also asks the modem's network service (QMI NAS, QRTR service 3) for the signal every SIG_EVERY seconds, and reports it
    to clients as "S BARS RAT" (bars 0-4 and LTE/3G/2G/..., "S 0 -" no service, "S -1 -" unknown) for altos-term's bar.
    Usage: altos-phoned            run the service
-          altos-phoned cli list | dial NUMBER | answer | end | mute on|off | speaker on|off   (for testing over USB) */
+          altos-phoned cli list | dial NUMBER | answer | end | mute on|off | speaker on|off | dtmf D   (for testing over USB) */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -244,6 +246,15 @@ static void command(int c, char *m) {
   }
   if (n == 2 && !strcmp(a, "MUTE")) { setmute(!strcmp(b, "on")); return; }
   if (n == 2 && !strcmp(a, "SPEAKER")) { if (!nc) { reply(c, "E No call\n"); return; } setspk(!strcmp(b, "on")); return; }
+  if (n == 2 && !strcmp(a, "DTMF")) { /* a key tone in the connected call */
+    int id = -1; for (int i = 0; i < nc; i++) if (C[i].state == ST_CONV) { id = C[i].id; break; }
+    if (strlen(b) != 1 || !strchr("0123456789*#", b[0])) { reply(c, "E Not a key\n"); return; }
+    if (id < 0) { reply(c, "E No connected call\n"); return; }
+    uint8_t t[5] = {1, 2, 0, (uint8_t)id, (uint8_t)b[0]}; int x = qsend(0x29, t, 5), e = x < 0 ? -1 : qwait(x, 2000);
+    if (e) { snprintf(r, sizeof r, "E Key tone failed (modem error %d)\n", e); reply(c, r); return; }
+    struct timespec ts = {0, 160000000}; nanosleep(&ts, 0); /* how long the key is held */
+    uint8_t u[4] = {1, 1, 0, (uint8_t)id}; x = qsend(0x2a, u, 4); if (x >= 0) qwait(x, 2000); return;
+  }
   if (n >= 1 && !strcmp(a, "SILENCE")) { silenced = 1; stopkid(&ringer); return; }
   if (n >= 1 && !strcmp(a, "SEEN")) { if (missed) { missed = 0; savemissed(); dirty = 1; } return; }
   reply(c, "E Unknown command\n");
@@ -258,6 +269,7 @@ static int cli(int c, char **v) {
   else if (c >= 3 && !strcmp(v[2], "answer")) strcpy(m, "ANSWER"); else if (c >= 3 && !strcmp(v[2], "end")) strcpy(m, "END");
   else if (c >= 4 && !strcmp(v[2], "mute")) snprintf(m, 64, "MUTE %.3s", v[3]);
   else if (c >= 4 && !strcmp(v[2], "speaker")) snprintf(m, 64, "SPEAKER %.3s", v[3]);
+  else if (c >= 4 && !strcmp(v[2], "dtmf")) snprintf(m, 64, "DTMF %.1s", v[3]);
   send(s, m, strlen(m), 0);
   char b[1024]; for (int i = 0; i < 2; i++) { struct pollfd p = {s, POLLIN, 0}; if (poll(&p, 1, 3000) <= 0) break; int n = recv(s, b, sizeof b - 1, 0); if (n <= 0) break; b[n] = 0; fputs(b, stdout); }
   return 0;

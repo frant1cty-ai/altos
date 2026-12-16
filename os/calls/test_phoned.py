@@ -118,6 +118,9 @@ d = [g for g in got if g[1] == 0x20]; ck(d and d[0][2].get(1) == b'6045551234', 
 if d: resp(d[0][0], 0x20, 0, struct.pack('<BHB', 0x10, 1, 1))
 state['calls'] = [(1, 1, 1, 3)]; state['nums'] = [(1, b'6045551234')]
 s = snap(); ck(s and 'C 1 1 1 3 -1 6045551234' in s, 'outgoing call reported')
+drain(); cmd('DTMF 5'); got = serve(0.6); e = snap(1)
+while e and e.startswith('P '): e = snap(1)
+ck(not any(g[1] == 0x29 for g in got) and e and 'No connected call' in e, 'key tone while still dialling is refused'); serve(0.3); drain()
 cmd('DIAL 6045559999'); e = snap(1); serve(0.5)
 ck(e and 'already a call' in e, 'second call refused while one is active')
 ind([(1, 5, 1, 3)], [(1, b'6045551234')]); serve(0.5); ind([(1, 3, 1, 3)], [(1, b'6045551234')]); serve(1.5)
@@ -139,6 +142,25 @@ open(D + '/spkfail', 'w').close(); cmd('SPEAKER on'); serve(2.5)
 st = starts(); ck(st[-1] == 'mic', 'speaker route fails: falls back to the earpiece')
 ck(lastp() == 'P 0 0 0', 'and reports the earpiece')
 os.unlink(D + '/spkfail'); cmd('SPEAKER on'); serve(1); ck(starts()[-1] == 'mic speaker', 'speaker on again after a failure')
+# key tones (DTMF) in the connected call: start, then stop 160 ms later, for the right call
+def dtmf(k):
+    drain(); cmd('DTMF ' + k); got = serve(2, 0x29); st = [g for g in got if g[1] == 0x29]
+    if not st: return None, None, 0
+    t0 = time.time(); resp(st[0][0], 0x29); got = serve(2, 0x2a); sp = [g for g in got if g[1] == 0x2a]
+    if sp: resp(sp[0][0], 0x2a)
+    return st[0], sp[0] if sp else None, time.time() - t0
+for k in ('5', '#', '*', '0'):
+    a, b, dt = dtmf(k)
+    ck(a and a[2].get(1) == b'\x01' + k.encode() and b and b[2].get(1) == b'\x01' and 0.1 < dt < 1.5, 'key tone ' + k + ': started for call 1, stopped after a short press')
+for bk in ('A', '55', ';', 'x'):
+    drain(); cmd('DTMF ' + bk); got = serve(0.6); e = snap(1)
+    while e and e.startswith('P '): e = snap(1)
+    ck(not any(g[1] in (0x29, 0x2a) for g in got) and e and e.startswith('E '), 'not a key, nothing sent: ' + bk)
+drain(); cmd('DTMF 7'); got = serve(2, 0x29); st = [g for g in got if g[1] == 0x29]
+if st: resp(st[0][0], 0x29, 0x46)
+got = serve(0.6); e = snap(1)
+while e and e.startswith('P '): e = snap(1)
+ck(st and e and 'Key tone failed' in e and not any(g[1] == 0x2a for g in got), 'modem refuses a key tone: reported, no stop sent')
 drain(); cmd('END'); got = serve(2, 0x21); e = [g for g in got if g[1] == 0x21]
 ck(e and e[0][2].get(1) == b'\x01', 'end sends the call id')
 if e: resp(e[0][0], 0x21)
@@ -146,6 +168,9 @@ ind([(1, 9, 1, 3)], [(1, b'6045551234')]); state['calls'] = []; state['nums'] = 
 log = open(D + '/audio.log').read(); ck(log.strip().endswith('stopped'), 'ended: call audio switched off')
 ck(lastp().startswith('P 0 ') and lastp().endswith(' 0'), 'ended: speaker resets, the next call starts on the earpiece')
 drain(); cmd('SPEAKER on'); e = snap(1); ck(e and e.startswith('E ') and 'No call' in e, 'speaker without a call is refused')
+drain(); cmd('DTMF 5'); got = serve(0.6); e = snap(1)
+while e and e.startswith('P '): e = snap(1)
+ck(not any(g[1] == 0x29 for g in got) and e and 'No connected call' in e, 'key tone without a connected call is refused')
 cl = open(D + '/calls').read() if os.path.exists(D + '/calls') else ''; ck(' out 1 ' in cl and '6045551234' in cl, 'call logged')
 
 # incoming, declined -> missed; number from the network is cleaned
