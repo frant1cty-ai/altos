@@ -120,7 +120,17 @@ Written and tested here, NOT installed on the phone yet (2026-12-16), branch `al
   shown to fail on a broken copy). Two old checks moved: the Cheat sheet logo's white-pixel floor is 600 (it is 96 px on a badge now),
   and the photo-wallpaper sample is at (540, 1862) because tile shadows now darken the gap between tiles.
 
-Open, offered but not started: speakerphone (needs Android's ACDB echo-cancel calibration), in-call keypad and call
+Written and tested here, NOT installed on the phone yet (2026-12-16), branch `speakerphone`:
+- Speakerphone: Speaker button beside Mute on the call screen (altos-term), `SPEAKER on|off` in altos-phoned (P line is now
+  `P missed muted speaker`; altos-term still reads the old 2-field line), `speaker` mode in `os/calls/altos-callaudio`
+  (`SEC_MI2S_RX_Voice Mixer VoiceMMode1`, microphone 1 at level 3). The mixer control name is from the msm routing driver, not
+  checked against the phone's `/run/altos-mixer.txt` or stock mixer_paths.xml yet. No ACDB echo cancelling: the far end may hear
+  an echo. Install: altos-term, altos-phoned, `/opt/altos-audio/altos-callaudio`, reboot. Tests: altos-term 568, test_phoned 61.
+
+One install for all three (branch `altos-2-all` = altos-2 + speakerphone): `tools/install-all.sh` (altos-term, altos-phoned,
+altos-callaudio, the Inter fonts), then reboot.
+
+Open, offered but not started: in-call keypad and call
 volume, VoLTE (needs `imsdatadaemon` / an IMS data connection; Telus may not allow the model), emergency calling (plan given,
 not approved), Spotify (written, not yet installed: see below),
 an on-screen Wi-Fi picker, removing Android's 7 leftover folders (`/apex /app-staging

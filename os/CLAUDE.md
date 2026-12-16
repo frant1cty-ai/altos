@@ -105,6 +105,11 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
   service 9). altos-term and `phone list|dial N|answer|end|mute on|off` talk to it over /run/altos-phone.sock (root only).
   It refuses emergency/service numbers and anything that is not 10-15 digits: AltOS cannot make emergency calls yet.
   Call audio (`/opt/altos-audio/altos-callaudio`: earpiece + microphone 1) runs only while a call is connected.
+  Speaker button on the call screen (beside Mute, lit while on; `phone`-side: `altos-phoned cli speaker on|off`): altos-phoned
+  restarts altos-callaudio with `speaker`, which routes `SEC_MI2S_RX_Voice Mixer VoiceMMode1` to the loudspeaker (AW881xx,
+  volume untouched) and sets microphone 1 to level 3 instead of 6, because no echo cancelling (ACDB) is loaded. Mute is kept
+  across the switch; a failed speaker route falls back to the earpiece; every call starts on the earpiece. On speaker the
+  screen does not turn off 10 s into the call. The status bar shows `speaker`.
   Calls go over 3G (Telus CSFB); VoLTE does not work. Log: /var/lib/altos/calls. Off switch: /etc/altos/phone-off.
   While a call is up, altos-term shows only the call screen (even over the lock screen) and only its buttons work.
   Ringing: altos-phoned starts `/opt/altos-audio/altos-ring-run LEVEL` (chime on stream hw:0,1 + vibration) while a call rings
@@ -142,5 +147,5 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
 user before removing them. `resgid=1065` in the mount options is also left from Android.
 
 ## Known gaps
-No disk encryption (the PIN only stops casual access: fastboot and the USB SSH key bypass it), no WPA3, cameras untested, no speakerphone, VoLTE or emergency calls, no audio calibration (ACDB) loaded, long-run heat and battery untested,
+No disk encryption (the PIN only stops casual access: fastboot and the USB SSH key bypass it), no WPA3, cameras untested, VoLTE or emergency calls, speakerphone without echo cancelling, no audio calibration (ACDB) loaded, long-run heat and battery untested,
 Wi-Fi uses a fallback hardware address.
