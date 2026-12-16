@@ -33,15 +33,22 @@ static void gput(int X, int Y, int c, const struct gpaint *p, int j, int h) { /*
   int r = p->r0 + (p->r1 - p->r0) * t / 256, g = p->g0 + (p->g1 - p->g0) * t / 256, b = p->b0 + (p->b1 - p->b0) * t / 256;
   if (!p->src && p->flat < 0) { gblend(d, r, g, b, a * c >> 8); return; } /* plain colour over what is there */
   uint32_t s = p->src ? p->src[(size_t)Y * W + X] : (uint32_t)p->flat; /* frosted: the backdrop, tinted, then blended in by coverage */
-  gblend(&s, r, g, b, a); gblend(d, gch(s, v.red.offset), gch(s, v.green.offset), gch(s, v.blue.offset), c);
+  gblend(&s, r, g, b, a); if (c >= 256) *d = s; else gblend(d, gch(s, v.red.offset), gch(s, v.green.offset), gch(s, v.blue.offset), c);
 }
-/* Fill a rounded rectangle; only the corner squares need the distance, the rest is solid. */
+/* The first column of row j that is wholly inside a w x h rounded rectangle of radius R (the row is mirrored at the right). */
+static int rredge(int j, int w, int h, int R) {
+  if (j >= R && j < h - R) return 0;
+  float dy = j < R ? R - (j + 0.5f) : j + 0.5f - (h - R); int a = (int)(R - gsqrt((float)R * R - dy * dy)) + 1; (void)w; return a > R ? R : a;
+}
+/* Fill a rounded rectangle; only the two or three pixels at each end of a corner row need the distance. */
 static void rrpaint(int x, int y, int w, int h, int R, const struct gpaint *p) {
   if (w <= 0 || h <= 0) return; if (R > w / 2) R = w / 2; if (R > h / 2) R = h / 2;
   for (int j = 0; j < h; j++) {
     if (y + j < 0 || y + j >= H) continue;
-    int corner = j < R || j >= h - R;
-    for (int i = 0; i < w; i++) gput(x + i, y + j, corner && (i < R || i >= w - R) ? cov(rrdist(i + 0.5f, j + 0.5f, w, h, R)) : 256, p, j, h);
+    int a = rredge(j, w, h, R), b = w - a, lo = a - 3 < 0 ? 0 : a - 3;
+    for (int i = lo; i < a && i < w; i++) gput(x + i, y + j, cov(rrdist(i + 0.5f, j + 0.5f, w, h, R)), p, j, h);
+    for (int i = a; i < b; i++) gput(x + i, y + j, 256, p, j, h);
+    for (int i = b > a ? b : a; i < w && i < b + 3; i++) gput(x + i, y + j, cov(rrdist(i + 0.5f, j + 0.5f, w, h, R)), p, j, h);
   }
 }
 static void rrfill(int x, int y, int w, int h, int R, int r, int g, int b, int a) { struct gpaint p = gsolid(r, g, b, a); rrpaint(x, y, w, h, R, &p); }
@@ -49,13 +56,15 @@ static void rrgrad(int x, int y, int w, int h, int R, int r0, int g0, int b0, in
 /* The border of a rounded rectangle, t pixels wide, opacity a0 at the top fading to a1 at the bottom (a lit glass edge). */
 static void rrstroke(int x, int y, int w, int h, int R, int t, int r, int g, int b, int a0, int a1) {
   if (w <= 2 * t || h <= 2 * t) return; if (R > w / 2) R = w / 2; if (R > h / 2) R = h / 2;
-  int Ri = R - t > 0 ? R - t : 0;
+  int Ri = R - t > 0 ? R - t : 0, wi = w - 2 * t, hi = h - 2 * t;
   for (int j = 0; j < h; j++) {
     int Y = y + j; if (Y < 0 || Y >= H) continue;
-    int edge = j < R + t || j >= h - R - t, a = a0 + (a1 - a0) * j / (h > 1 ? h - 1 : 1);
-    for (int i = 0; i < w; i++) {
-      if (!edge && i >= t && i < w - t) { i = w - t - 1; continue; }
-      int co = cov(rrdist(i + 0.5f, j + 0.5f, w, h, R)), ci = cov(rrdist(i - t + 0.5f, j - t + 0.5f, w - 2 * t, h - 2 * t, Ri)), c = co - ci;
+    int a = a0 + (a1 - a0) * j / (h > 1 ? h - 1 : 1), ao = rredge(j, w, h, R) - 3, ji = j - t, ai, m; if (ao < 0) ao = 0;
+    m = (w + 1) / 2;
+    ai = ji < 0 || ji >= hi ? m : t + rredge(ji, wi, hi, Ri) + 3; if (ai > m) ai = m; /* columns ao .. ai-1 (and their mirror) hold the edge */
+    for (int side = 0; side < 2; side++) for (int k = ao; k < ai; k++) {
+      int i = side ? w - 1 - k : k; if (side ? i < m : i >= m) continue;
+      int co = cov(rrdist(i + 0.5f, j + 0.5f, w, h, R)), ci = cov(rrdist(i - t + 0.5f, j - t + 0.5f, wi, hi, Ri)), c = co - ci;
       int X = x + i; if (c > 0 && X >= 0 && X < W) gblend((uint32_t *)(fb + (size_t)Y * ST) + X, r, g, b, a * c >> 8);
     }
   }
@@ -68,22 +77,31 @@ static void rrshadow(uint32_t *buf, int stride, int x, int y, int w, int h, int 
       if (t < 0) t = 0; float k = 1 - t; k = k * k * (3 - 2 * k); /* smoothstep */
       gblend(buf + (size_t)Y * stride + X, 0, 0, 0, (int)(a * k)); } }
 }
-/* Box-blur src into dst (both W x H, 3 passes each way ~ a gaussian of about r * 1.7). */
+/* Blur src into dst (both W x H): a box blur, 3 passes each way (about a gaussian of r * 1.7), worked at half size. */
 static void gblur(const uint32_t *src, uint32_t *dst, int r) {
-  size_t n = (size_t)W * H; uint16_t *c[3]; int M = W > H ? W : H; int *acc = malloc(sizeof(int) * (M + 1)); uint16_t *tmp = malloc(2 * (size_t)M);
+  int w2 = (W + 1) / 2, h2 = (H + 1) / 2; size_t n = (size_t)w2 * h2; uint16_t *c[3]; int M = w2 > h2 ? w2 : h2; int *acc = malloc(sizeof(int) * (M + 1)); uint16_t *tmp = malloc(2 * (size_t)M);
+  r = r / 2 > 0 ? r / 2 : 1;
   for (int k = 0; k < 3; k++) c[k] = malloc(n * 2);
-  if (!acc || !tmp || !c[0] || !c[1] || !c[2]) { if (dst != src) memcpy(dst, src, n * 4); goto out; }
-  for (size_t i = 0; i < n; i++) { c[0][i] = gch(src[i], v.red.offset); c[1][i] = gch(src[i], v.green.offset); c[2][i] = gch(src[i], v.blue.offset); }
+  if (!acc || !tmp || !c[0] || !c[1] || !c[2]) { if (dst != src) memcpy(dst, src, (size_t)W * H * 4); goto out; }
+  for (int y = 0; y < h2; y++) for (int x = 0; x < w2; x++) { int x1 = 2 * x + 1 < W ? 2 * x + 1 : 2 * x, y1 = 2 * y + 1 < H ? 2 * y + 1 : 2 * y; /* 2 x 2 average */
+    uint32_t q[4] = {src[(size_t)2 * y * W + 2 * x], src[(size_t)2 * y * W + x1], src[(size_t)y1 * W + 2 * x], src[(size_t)y1 * W + x1]}; size_t i = (size_t)y * w2 + x;
+    c[0][i] = (gch(q[0], v.red.offset) + gch(q[1], v.red.offset) + gch(q[2], v.red.offset) + gch(q[3], v.red.offset)) * 64; /* 8.6 fixed point */
+    c[1][i] = (gch(q[0], v.green.offset) + gch(q[1], v.green.offset) + gch(q[2], v.green.offset) + gch(q[3], v.green.offset)) * 64;
+    c[2][i] = (gch(q[0], v.blue.offset) + gch(q[1], v.blue.offset) + gch(q[2], v.blue.offset) + gch(q[3], v.blue.offset)) * 64; }
   for (int k = 0; k < 3; k++) for (int pass = 0; pass < 6; pass++) {
-    int horiz = pass % 2 == 0, len = horiz ? W : H, lines = horiz ? H : W;
+    int horiz = pass % 2 == 0, len = horiz ? w2 : h2, lines = horiz ? h2 : w2;
     for (int l = 0; l < lines; l++) {
-      uint16_t *p = c[k] + (horiz ? (size_t)l * W : (size_t)l); size_t step = horiz ? 1 : (size_t)W;
+      uint16_t *p = c[k] + (horiz ? (size_t)l * w2 : (size_t)l); size_t step = horiz ? 1 : (size_t)w2;
       acc[0] = 0; for (int i = 0; i < len; i++) acc[i + 1] = acc[i] + p[i * step];
       for (int i = 0; i < len; i++) { int a = i - r < 0 ? 0 : i - r, b = i + r + 1 > len ? len : i + r + 1; tmp[i] = (uint16_t)((acc[b] - acc[a]) / (b - a)); }
       for (int i = 0; i < len; i++) p[i * step] = tmp[i];
     }
   }
-  for (size_t i = 0; i < n; i++) dst[i] = px(c[0][i], c[1][i], c[2][i]);
+  for (int y = 0; y < H; y++) { float fy = (y + 0.5f) / 2 - 0.5f; if (fy < 0) fy = 0; int y0 = (int)fy, y1 = y0 + 1 < h2 ? y0 + 1 : y0, wy = (int)((fy - y0) * 256); /* back to full size, bilinear */
+    for (int x = 0; x < W; x++) { float fx = (x + 0.5f) / 2 - 0.5f; if (fx < 0) fx = 0; int x0 = (int)fx, x1 = x0 + 1 < w2 ? x0 + 1 : x0, wx = (int)((fx - x0) * 256), o[3];
+      for (int k = 0; k < 3; k++) { const uint16_t *q = c[k]; int t = q[(size_t)y0 * w2 + x0] * (256 - wx) + q[(size_t)y0 * w2 + x1] * wx, u = q[(size_t)y1 * w2 + x0] * (256 - wx) + q[(size_t)y1 * w2 + x1] * wx;
+        o[k] = (int)(((long long)t * (256 - wy) + (long long)u * wy) >> 24); if (o[k] > 255) o[k] = 255; }
+      dst[(size_t)y * W + x] = px(o[0], o[1], o[2]); } }
 out:
   for (int k = 0; k < 3; k++) free(c[k]); free(acc); free(tmp);
 }

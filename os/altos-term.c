@@ -308,9 +308,9 @@ static void wdusk(void) {
     double fy = (double)y / H, r, g, b, t, u, a;
     if (fy < 0.6) { u = fy / 0.6; r = 36 + (18 - 36) * u; g = 22 + (13 - 22) * u; b = 58 + (28 - 58) * u; }
     else { u = (fy - 0.6) / 0.4; r = 18 + (11 - 18) * u; g = 13 + (9 - 13) * u; b = 28 + (16 - 28) * u; }
-    t = wlen((x - W) / (0.8 * W), (y - 0.7 * H) / (0.4 * H)); /* the faint glow at the right */
+    double ex = (x - W) / (0.8 * W), ey = (y - 0.7 * H) / (0.4 * H); t = __builtin_sqrt(ex * ex + ey * ey); /* the faint glow at the right */
     if (t < 0.7) { a = 0.22 * (1 - t / 0.7); r = 147 * a + r * (1 - a); g = 112 * a + g * (1 - a); b = 219 * a + b * (1 - a); }
-    t = wlen((x - W / 2.0) / (1.2 * W), y / (0.55 * H)); /* the glow from the top */
+    ex = (x - W / 2.0) / (1.2 * W); ey = y / (0.55 * H); t = __builtin_sqrt(ex * ex + ey * ey); /* the glow from the top */
     if (t < 0.38) { u = t / 0.38; r = 107 + (58 - 107) * u; g = 63 + (33 - 63) * u; b = 168 + (96 - 168) * u; }
     else if (t < 0.72) { u = (t - 0.38) / 0.34; r = 58 * (1 - u) + r * u; g = 33 * (1 - u) + g * u; b = 96 * (1 - u) + b * u; }
     double c1 = y + 0.5 - w1[x], c2 = y + 0.5 - w2[x]; c1 = c1 < 0 ? 0 : c1 > 1 ? 1 : c1; c2 = c2 < 0 ? 0 : c2 > 1 ? 1 : c2; /* the waves, smoothed */
@@ -627,6 +627,13 @@ static void bigclock(const char *a, int size, int cy) { /* "9:41 AM": the time t
   itrack = -size / 30; itext(t, x, cy, size, IF_THIN, 244, 241, 250, 256, 1); itrack = 0;
   if (ap) itext(ap, x + w1 + 16, cy + (size - as) * 727 / 2000, as, IF_LIGHT, 244, 241, 250, 236, 1);
 }
+#define PBY 630 /* the lock screen's PIN line: the prompt or a message, then a dot for each digit typed */
+static void pinband(void) {
+  bgfill(0, PBY, W, 770 - PBY);
+  itext(msg[0] ? msg : pinl ? "" : "Enter PIN to unlock", W / 2, 672, 36, IF_REG, msg[0] ? ACR2 : 244, msg[0] ? ACG2 : 241, msg[0] ? ACB2 : 250, msg[0] ? 256 : 200, 0);
+  for (int i = 0; i < pinl; i++) rrfill(W / 2 - pinl * 28 + i * 56 + 13, 724, 30, 30, 15, ACR2, ACG2, ACB2, 256); /* one dot a digit */
+  dirty = 1;
+}
 static void drawpin(void) {
   if (cs && ui == 1) { drawcall(1); return; } /* a call covers the lock screen; the PIN pad is not usable meanwhile */
   static const char *title[] = {"", "AltOS is locked", "Enter current PIN", "New PIN, 4 to 8 digits", "Enter it again", "PIN to remove lock"};
@@ -641,8 +648,7 @@ static void drawpin(void) {
     int y = 418;
     if (tunread) { const char *w = tsender(); snprintf(b, 64, "%d new text%s%s%s", tunread, tunread > 1 ? "s" : "", w ? " \xc2\xb7 " : "", w ? w : ""); lockrow(y, 1, b); y += 106; }
     if (pmissed) { snprintf(b, 64, "%d missed call%s", pmissed, pmissed > 1 ? "s" : ""); lockrow(y, 0, b); }
-    itext(msg[0] ? msg : pinl ? "" : "Enter PIN to unlock", W / 2, 672, 36, IF_REG, msg[0] ? ACR2 : 244, msg[0] ? ACG2 : 241, msg[0] ? ACB2 : 250, msg[0] ? 256 : 200, 0);
-    for (int i = 0; i < pinl; i++) rrfill(W / 2 - pinl * 28 + i * 56 + 13, 724, 30, 30, 15, ACR2, ACG2, ACB2, 256); /* one dot a digit */
+    pinband();
   } else { rect(0, 0, W, H, 20, 20, 19); status(1); ctext(title[ui], 360, 48, 234, 230, 222); ctext(msg, 480, 32, ACR2, ACG2, ACB2);
     for (int i = 0; i < pinl; i++) rrfill(W / 2 - pinl * 30 + i * 60 + 16, 590, 28, 28, 14, ACR, ACG, ACB, 256); }
   for (int i = 0; i < 15; i++) padkey(i, i == 9 && ui != 1 ? "Cancel" : d[i]);
@@ -682,7 +688,7 @@ static void pintap(int x, int y) {
   int i = r * 3 + c; if (i == 13) { pinok(); return; }
   if (i == 9 && ui != 1) { leave(); return; }
   if (i == 11) { if (pinl) pin[--pinl] = 0; } else if (i <= 8 || i == 10) { if (pinl < 8) { pin[pinl++] = i == 10 ? '0' : '1' + i; pin[pinl] = 0; } } else return;
-  drawpin();
+  if (ui == 1 && !cs) pinband(); else drawpin(); /* a digit on the lock screen redraws only the PIN line */
 }
 static void setpower(int o) {
   if (ui == 6) return;

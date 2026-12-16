@@ -112,6 +112,14 @@ Written and tested here, NOT installed on the phone yet (2026-12-16), branch `sm
   never drawn while locked or on home; present() pages); each new rule broken on purpose fails its test. test_phoned 50.
   Install: `tools/mkbins.sh`, then altos-term only (keep `.good`), reboot. Not yet tried on the phone.
 
+Written and tested here, NOT installed on the phone yet (2026-12-16), branch `altos-2` (on top of `smooth-draw`, the flicker fix):
+- AltOS 2.0, the redesign of the home and lock screens (mockups: the "AltOS proposed home/lock screen" design canvas): frosted
+  glass tiles and PIN keys, line icons on coloured badges, Inter text, a new Dusk wallpaper. `os/altos-gfx.h`, `os/altos-icons.h`
+  (from `os/icons/` by `tools/mkicons.py`), `os/fonts/` (Inter, OFL, by `tools/mkfonts.sh`). Tile and key positions are unchanged.
+  Build `tools/mkbins.sh`, install `tools/install-2.sh` (altos-term + fonts), reboot. Tests: altos-term 574 checks (11 new for the look,
+  shown to fail on a broken copy). Two old checks moved: the Cheat sheet logo's white-pixel floor is 600 (it is 96 px on a badge now),
+  and the photo-wallpaper sample is at (540, 1862) because tile shadows now darken the gap between tiles.
+
 Open, offered but not started: speakerphone (needs Android's ACDB echo-cancel calibration), in-call keypad and call
 volume, VoLTE (needs `imsdatadaemon` / an IMS data connection; Telus may not allow the model), emergency calling (plan given,
 not approved), Spotify (written, not yet installed: see below),

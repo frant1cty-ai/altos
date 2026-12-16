@@ -40,6 +40,8 @@ with an Alpine 3.24 (musl, busybox init) userland. There is no Android running.
 | `/usr/sbin/altos-audio-up`, `/opt/altos-audio/step` | `os/altos-audio-up`, `os/altos-audio-step` | Speaker at startup: 28 vendor audio modules, audio processor (ADSP), routing |
 | `/usr/bin/altos-splash` | `os/altos-splash.c`, `os/altos-logo.h` | Boot animation (about 9 s): green retro terminal with this boot's first kernel lines, a CRT glitch, a white flash, then the logo on purple with rays, rings, sparks, the "AltOS" wordmark, a loading bar and "Developed by Thomas Booth-MacLean". Draws on fb0 (double-buffered with the pan, ends on the first buffer), sets the backlight to ui.conf's brightness, reads no input. Fonts: DejaVu in `/usr/share/fonts/dejavu`. The design is `os/logo/boot-animation-preview.html`. `altos-splash --bench` times every frame in memory without touching the screen (about 13-19 ms a frame on the phone, 4 threads) |
 | `/usr/share/altos/cheatsheet.md` | `CHEATSHEET.md` | The command cheat sheet behind the home screen's Cheat sheet tile. altos-term reads it each time the tile is tapped (at most 128 KB, a regular file, no symlink) and draws it in the monospace font: headings purple, commands on a dark band, tables as the command with its meaning indented under it. Read-only; editing the file changes the page with no rebuild |
+| `/usr/share/altos/fonts/` | `os/fonts/` (`tools/mkfonts.sh`) | AltOS 2.0: Inter (Display ExtraLight, Light, Regular, Medium, SemiBold; SIL Open Font License, `OFL.txt`), cut down to Latin. altos-term uses it for the home and lock screens; without it they fall back to DejaVu |
+| `os/altos-gfx.h`, `os/altos-icons.h` | `os/icons/*.svg`, `tools/mkicons.py` | AltOS 2.0 drawing, built into altos-term: anti-aliased rounded shapes, frosted glass (a blurred copy of the wallpaper, `wblur`), soft tile shadows (baked into `whome`), Inter text (`itext`), and white line icons rasterized at build time (regenerate with `python3 tools/mkicons.py`, needs cairosvg) |
 | `os/altos-logo.h` | `os/logo/altos-logo.png`, `tools/mklogo.py` | The AltOS logo (the user's hand-drawn exclamation mark, purple), generated; altos-term draws it in the status bar on home and the lock screen, by the Settings title (with the credit line under Power off) and on the power-off screen |
 | `/usr/bin/altos-session`, `altos-ui` | `os/` | Gets online, runs `claude`, restarts it |
 | `/usr/sbin/altos-rc`, `altos-usb` | `os/` | System start, USB network and SSH (USB only, key only) |
@@ -77,6 +79,9 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
   Vibrate rings at level 0 (buzz only), Silent starts no ringer (the call screen still shows).
 - Times are 12-hour everywhere ("9:01 PM": `hm12()` in altos-term, `when()` in Texts, the `sms` list).
 - Lock screen (ui 1): wallpaper, clock, date, then "N new texts · NAME" and "N missed calls" (who, never what), then the PIN pad.
+  AltOS 2.0 look (home and lock only): frosted-glass tiles with coloured icon badges, round glass PIN keys centred in the unchanged
+  300 x 210 touch boxes, a see-through status bar, a thin Inter clock. A digit tap redraws only the PIN line (`pinband()`). Dusk is
+  the redesign's violet glow with two waves. Tile and key positions, touch areas and every lock rule are unchanged.
   The wallpaper is drawn only behind home and the lock screen (`bgon()`), never behind the terminal, settings, a PIN change or a call.
 - Text alerts: Ring = chime + buzz (`altos-ring-run LEVEL once`), Vibrate = buzz, Silent = nothing; Ring and Vibrate turn the screen on
   for about 12 s (locked if a PIN is set). No sound or wake during a call. Tapping the bar line opens Texts; it is never shown while locked.
