@@ -17,5 +17,8 @@
 #define TF_BGSIZE (TF_SIZE * 2) /* the dimmed wallpaper, then its blur, whole screens (row 0 is the top of the screen) */
 struct tfmsg { uint32_t magic, type, a, b; };
 enum { TF_HELLO = 1, TF_FRAME = 2, TF_HIDE = 3 };     /* texts to term; TF_FRAME a = pixel rows drawn */
-enum { TF_GEOM = 1, TF_BG = 2, TF_DONE = 3 };         /* term to texts; TF_GEOM a = top of the page area, b = its height; TF_BG a = 1 with a wallpaper (fd attached), 0 plain */
+enum { TF_GEOM = 1, TF_BG = 2, TF_DONE = 3, TF_CELL = 4, TF_SHOWN = 5 }; /* term to texts: */
+/* TF_GEOM a = top of the page area, b = its height; TF_BG a = 1 with a wallpaper (fd attached), 0 plain; TF_CELL a = cell width
+   | left margin << 16, b = cell height (taps come as mouse reports in cells); TF_SHOWN a = 1 while Texts' picture is (or, at its
+   next frame, will be) on screen, 0 when it is not: then Texts draws in terminal cells, which are what shows. */
 #endif

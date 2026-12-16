@@ -5,6 +5,7 @@
 #define TEST
 #include "altos-sms.c"
 #undef TEST
+#include <ctype.h>
 #include <locale.h>
 #include <wchar.h>
 #include <termios.h>
@@ -131,7 +132,7 @@ static int wrap(const uint32_t *u,int n,int i,int w,int *nx){ int x=0,sp=-1; for
 static void when(long t,char *o,int full){ time_t a=t,b=time(0); struct tm x,y; *o=0; if(!localtime_r(&a,&x)||!localtime_r(&b,&y)) return; int today=x.tm_year==y.tm_year&&x.tm_yday==y.tm_yday;
   char hm[16]; int h=x.tm_hour%12; snprintf(hm,sizeof hm,"%d:%02d %s",h?h:12,x.tm_min%60,x.tm_hour<12?"AM":"PM"); /* 9:01 PM */
   if(today){ snprintf(o,32,"%s",hm); return; }
-  char d[24]; strftime(d,sizeof d,full?(x.tm_year==y.tm_year?"%b %e":"%b %e %Y"):(x.tm_year==y.tm_year?"%b %e":"%b %Y"),&x); if(full) snprintf(o,32,"%s %s",d,hm); else snprintf(o,32,"%s",d); }
+  char d[24]; strftime(d,sizeof d,full?(x.tm_year==y.tm_year?"%b %e":"%b %e %Y"):(x.tm_year==y.tm_year?"%b %e":"%b %Y"),&x); { char *q=strstr(d,"  "); if(q) memmove(q,q+1,strlen(q)); } if(full) snprintf(o,32,"%s %s",d,hm); else snprintf(o,32,"%s",d); }
 static int utf8out(const uint32_t *u,int n,char *o,int max){ struct buf b={o,0,max}; o[0]=0; for(int i=0;i<n;i++) put(&b,u[i]); return b.n; }
 static int curr=-1,curc;
 static void header(const char *l,int lact,const char *t,const char *rr,int ract){ fill(0,4,0,C,BAR); button(0,1,10,l,KEY,FG,BAR,lact); puts_(1,12,C-11,t,WHITE,1); if(rr) button(0,C-10,C-1,rr,ACC,WHITE,BAR,ract); band(3,0,C,0x2584,BG,BAR); }
@@ -216,7 +217,8 @@ static void call(void){ char d[CT_NUM]; pdel=0; // through altos-phoned, which r
   pid_t p=fork(); if(!p){ setsid(); int z=open("/dev/null",O_RDWR); dup2(z,0); dup2(z,1); dup2(z,2); execl(PHONECMD,"phone","dial",d,(char*)0); _exit(127); }
   if(p<0){ snprintf(pnote,sizeof pnote,"Could not start the call"); return; } cpid=p; snprintf(pnote,sizeof pnote,"Calling %s\xe2\x80\xa6",d); }
 static int creap(void){ int st; if(!cpid||waitpid(cpid,&st,WNOHANG)!=cpid) return 0; cpid=0; if(!WIFEXITED(st)||WEXITSTATUS(st)) snprintf(pnote,sizeof pnote,"The call did not start: is the phone service running?"); return 1; }
-static void draw(void){ for(int again=0;again<2;again++){ NZ=0; curr=-1; fill(0,R,0,C,BG); int s=scroll_; if(view==LIST) drawlist(); else if(view==THREAD) drawthread(); else if(view==NEW) drawnew(); else if(view==PEOPLE) drawpeople(); else if(view==PERSON) drawperson(); else drawedit(); if(scroll_>maxscroll) scroll_=maxscroll; if(s==scroll_) break; }
+#include "texts-px.h"
+static void draw(void){ if(pxon){ pxdirty=1; pxdraw(); return; } for(int again=0;again<2;again++){ NZ=0; curr=-1; fill(0,R,0,C,BG); int s=scroll_; if(view==LIST) drawlist(); else if(view==THREAD) drawthread(); else if(view==NEW) drawnew(); else if(view==PEOPLE) drawpeople(); else if(view==PERSON) drawperson(); else drawedit(); if(scroll_>maxscroll) scroll_=maxscroll; if(s==scroll_) break; }
   static char *o; static size_t cap; size_t need=(size_t)R*C*60+4096; if(need>cap){ o=realloc(o,cap=need); if(!o) exit(1); } size_t k=sprintf(o,"\033[?2026h\033[?25l"); int fg=-1,bg=-1,bd=-1;
   for(int r=0;r<R;r++){ k+=sprintf(o+k,"\033[%d;1H",r+1); for(int c=0;c<C;c++){ struct cell *p=&G[r][c]; if(!p->w) continue;
     if(p->bold!=bd) k+=sprintf(o+k,"\033[%dm",(bd=p->bold)?1:22); if(p->fg!=fg){ fg=p->fg; k+=sprintf(o+k,"\033[38;2;%d;%d;%dm",fg>>16,fg>>8&255,fg&255); } if(p->bg!=bg){ bg=p->bg; k+=sprintf(o+k,"\033[48;2;%d;%d;%dm",bg>>16,bg>>8&255,bg&255); }
@@ -279,7 +281,8 @@ static void act(int a,int arg){ switch(a){ case A_CLOSE: case A_BACK: back(); br
   case A_FNAME: efocus=0; break; case A_FNUM: efocus=1; break;
   case A_SAVE: if(!esave()){ if(eold[0]) back(); else view=PERSON; } break;
   case A_PICK: if(arg<NCT){ setd(&todr,CT[arg].num); focus_to=0; draft("")->note[0]=0; } break; } }
-static void mouse(int b,int x,int y,int press){ static long last; static int lv=-1; if(b==64||b==65){ if(view==LIST) scroll_+=b==65?1:-1; else scroll_+=b==64?2:-2; if(scroll_>maxscroll) scroll_=maxscroll; if(scroll_<0) scroll_=0; return; }
+static void mouse(int b,int x,int y,int press){ static long last; static int lv=-1; if(pxon){ x=pcx+x*pcw+pcw/2; y=y*pch+pch/2; } // pixel screens: the middle of the cell
+  if(b==64||b==65){ if(pxon){ int k=2*pch; if(view==LIST||view==PEOPLE) scroll_+=b==65?k:-k; else scroll_+=b==64?k:-k; } else if(view==LIST) scroll_+=b==65?1:-1; else scroll_+=b==64?2:-2; if(scroll_>maxscroll) scroll_=maxscroll; if(scroll_<0) scroll_=0; return; }
   if(b||!press) return;
   if(lv!=view&&ms()-last<350) return; // the second half of a double tap must not hit the next screen
   for(int i=NZ-1;i>=0;i--) if(y>=Z[i].r0&&y<Z[i].r1&&x>=Z[i].c0&&x<Z[i].c1){ int v=view; act(Z[i].act,Z[i].arg); if(view!=v) lv=v; else lv=view; last=ms(); return; } }
@@ -321,10 +324,10 @@ int main(int argc,char **argv){ umask(077); setlocale(LC_ALL,"C.UTF-8");
   if(!isatty(0)||tcgetattr(0,&old)){ fputs("altos-texts needs a terminal\n",stderr); return 2; }
   int lk=open(TAPFILE,O_RDWR|O_CREAT|O_CLOEXEC,0600); if(lk<0||flock(lk,LOCK_EX|LOCK_NB)){ fputs("Texts is already open in another window\n",stderr); return 1; }
   struct termios t=old; cfmakeraw(&t); tcsetattr(0,TCSANOW,&t); atexit(restore); struct sigaction sa; memset(&sa,0,sizeof sa); sa.sa_handler=onstop; sigaction(SIGTERM,&sa,0); sigaction(SIGHUP,&sa,0); sa.sa_handler=onsize; sigaction(SIGWINCH,&sa,0); signal(SIGPIPE,SIG_IGN);
-  const char *s="\033[?1049h\033[?1000h\033[?1006h"; if(write(1,s,strlen(s))<0) return 1; ctload(); load(); unread(0); int dirty=1;
-  while(!stop_){ if(resized){ resized=0; struct winsize w; if(!ioctl(1,TIOCGWINSZ,&w)&&w.ws_row&&w.ws_col){ R=w.ws_row>MAXR?MAXR:w.ws_row; C=w.ws_col>MAXC?MAXC:w.ws_col; } dirty=1; }
-    if(R<20||C<40){ if(dirty&&write(1,"\033[H\033[2JToo small",16)<0) break; } else if(dirty) draw();
-    dirty=0; struct pollfd p={0,POLLIN,0}; int k=poll(&p,1,in_?40:spid?200:1000);
+  const char *s="\033[?1049h\033[?1000h\033[?1006h"; if(write(1,s,strlen(s))<0) return 1; ctload(); load(); unread(0); int dirty=1; tfopen(); tfread();
+  while(!stop_){ if(tf>=0){ int was=pxon; tfread(); if(pxdirty||pxon!=was) dirty=1; } if(resized){ resized=0; struct winsize w; if(!ioctl(1,TIOCGWINSZ,&w)&&w.ws_row&&w.ws_col){ R=w.ws_row>MAXR?MAXR:w.ws_row; C=w.ws_col>MAXC?MAXC:w.ws_col; } dirty=1; }
+    if(!pxon&&(R<20||C<40)){ if(dirty&&write(1,"\033[H\033[2JToo small",16)<0) break; } else if(dirty) draw();
+    dirty=0; struct pollfd pp[2]={{0,POLLIN,0},{tf,POLLIN,0}},p; int k=poll(pp,tf>=0?2:1,in_?40:spid?200:1000); p=pp[0]; if(k>0&&!(p.revents&(POLLIN|POLLHUP|POLLERR))) k=0; if(tf>=0&&pp[1].revents){ tfread(); if(pxdirty) dirty=1; }
     if(k<0&&errno!=EINTR) break;
     if(k>0&&(p.revents&POLLIN)){ int n=read(0,ib+in_,sizeof ib-in_); if(n<=0&&!(n<0&&errno==EINTR)) break; if(n>0) in_+=n; input(0); if(in_==(int)sizeof ib) in_=0; if(view==THREAD) markread(cur_key); dirty=1; }
     else if(k>0) break;

@@ -753,7 +753,9 @@ static int idle(void) { /* sleep timer; returns the longest the poll may wait */
    nothing. Touches still reach Texts as before (mouse reports in cells). Only root may connect. ---- */
 static int tsrv = -1, tcl = -1, tsel, tgot, th_; static uint8_t *tmem; /* tgot: a frame has come and no TF_HIDE since */
 static void redraw(void);
-static int tshown(void) { return tcl >= 0 && tmem && tgot && tsel && !ui && on && page == PG_APP && !cs && !pshow && !vfull && !vshow; }
+static int twant(void) { return tcl >= 0 && tmem && tsel && !ui && on && page == PG_APP && !cs && !pshow && !vfull && !vshow; } /* Texts' picture belongs on screen */
+static int tshown(void) { return twant() && tgot; }
+static int tlast = -1; /* what Texts was last told (TF_SHOWN) */
 static void tsend(uint32_t type, uint32_t a, uint32_t b, int fd) {
   struct tfmsg m = {TF_MAGIC, type, a, b}; struct iovec io = {&m, sizeof m}; char cb[CMSG_SPACE(sizeof(int))]; struct msghdr h = {.msg_iov = &io, .msg_iovlen = 1};
   if (fd >= 0) { memset(cb, 0, sizeof cb); h.msg_control = cb; h.msg_controllen = sizeof cb; struct cmsghdr *c = CMSG_FIRSTHDR(&h); c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS; c->cmsg_len = CMSG_LEN(sizeof(int)); memcpy(CMSG_DATA(c), &fd, sizeof fd); }
@@ -764,7 +766,8 @@ static void tblit(void) { /* the frame into the page area, converted to the scre
     if (y >= n) { for (int x = 0; x < W; x++) d[x] = px(20, 20, 19); continue; }
     const uint8_t *q = tmem + (size_t)y * TF_W * 4; for (int x = 0; x < W && x < TF_W; x++) d[x] = (uint32_t)q[4 * x] << v.red.offset | (uint32_t)q[4 * x + 1] << v.green.offset | (uint32_t)q[4 * x + 2] << v.blue.offset | al; }
   dirty = 1; }
-static void tgeom(void) { if (tcl >= 0 && tmem) tsend(TF_GEOM, TOPY, KBY - TOPY, -1); }
+static void tgeom(void) { if (tcl >= 0 && tmem) { tsend(TF_GEOM, TOPY, KBY - TOPY, -1); tsend(TF_CELL, (uint32_t)CW | (uint32_t)x0() << 16, CH, -1); } }
+static void ttell(void) { int w = twant(); if (tcl >= 0 && tmem && w != tlast) { tlast = w; tsend(TF_SHOWN, w, 0, -1); } } /* after every event */
 static void tbg(void) { /* the dimmed wallpaper and its blur, R G B X, sealed read-only */
   wmake(); int ok = wall && wok && wcall && wcblur, m = ok ? memfd_create("altos-tbg", MFD_CLOEXEC | MFD_ALLOW_SEALING) : -1; uint8_t *p = MAP_FAILED;
   if (m >= 0 && !ftruncate(m, TF_BGSIZE)) p = mmap(0, TF_BGSIZE, PROT_READ | PROT_WRITE, MAP_SHARED, m, 0);
@@ -780,7 +783,7 @@ static void tinit(void) {
 static void taccept(void) { /* a new Texts replaces an old one */
   int c = accept4(tsrv, 0, 0, SOCK_CLOEXEC | SOCK_NONBLOCK); if (c < 0) return;
   struct ucred u; socklen_t ul = sizeof u; if (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &u, &ul) || u.uid != 0) { close(c); return; }
-  tdrop(); tcl = c; }
+  tdrop(); tcl = c; tlast = -1; }
 static void tread(void) {
   for (int i = 0; i < 16 && tcl >= 0; i++) {
     struct tfmsg m; char cb[CMSG_SPACE(sizeof(int) * 4)]; struct iovec io = {&m, sizeof m}; struct msghdr h = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = cb, .msg_controllen = sizeof cb};
@@ -794,7 +797,7 @@ static void tread(void) {
       if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size == (off_t)TF_SIZE && seals >= 0 && (seals & (F_SEAL_SHRINK | F_SEAL_GROW)) == (F_SEAL_SHRINK | F_SEAL_GROW))
         p = mmap(0, TF_SIZE, PROT_READ, MAP_SHARED, fd, 0);
       close(fd); if (p == MAP_FAILED) { tdrop(); return; }
-      tmem = p; tgeom(); tbg(); continue; }
+      tmem = p; tlast = -1; tgeom(); tbg(); ttell(); continue; }
     if (fd >= 0) close(fd);
     if (!tmem) { tdrop(); return; } /* nothing but HELLO first */
     if (m.type == TF_FRAME) { th_ = m.a > TF_HMAX ? TF_HMAX : m.a; int was = tshown(); tgot = 1;
@@ -1747,7 +1750,7 @@ int main(int argc, char **argv) {
   while (!quit) {
     long wait = 16 - (now() - lastpres); /* at most one frame a refresh (60 Hz): a page is never written while it may still be shown */
     if (dirty && on && wait <= 0) present();
-    phconnect();
+    phconnect(); ttell(); /* Texts learns whether its picture is on screen */
     struct pollfd p[9] = {{pty_fd, POLLIN, 0}, {tfd, POLLIN, 0}, {pfd, POLLIN, 0}, {vsock, POLLIN, 0}, {gfd, POLLIN, 0}, {phfd, POLLIN, 0}, {pino, POLLIN, 0}, {tsrv, POLLIN, 0}, {tcl, POLLIN, 0}};
     int a = ttick(), b_ = idle(); if (a < 0 || b_ < a) a = b_;
     offtick(); if (offt && a > 200) a = 200;

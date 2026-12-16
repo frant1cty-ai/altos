@@ -419,19 +419,21 @@ SW("\033[?1000l\033[?1006l");TX(300,400);NOINPUT("no click if the program did no
   {c=TFC();TFS(c,TF_FRAME,100,-1);CK("a frame before the buffer is refused",tcl<0);close(c);}
   c=TFC();int m=TFMEM(1);uint8_t*tb=mmap(0,TF_SIZE,PROT_READ|PROT_WRITE,MAP_SHARED,m,0);TFS(c,TF_HELLO,0,m);close(m);CK("a sealed buffer of the right size is taken",tcl>=0&&tmem);
   {struct tfmsg g=TFR(c,0);CK("Texts is told the page area",g.magic==TF_MAGIC&&g.type==TF_GEOM&&g.a==(uint32_t)TOPY&&g.b==(uint32_t)(KBY-TOPY));
+   struct tfmsg ce=TFR(c,0);CK("and the cell size, for its taps",ce.type==TF_CELL&&(ce.a&0xffff)==(uint32_t)CW&&(ce.a>>16)==(uint32_t)x0()&&ce.b==(uint32_t)CH);
    int bf=-1;struct tfmsg b=TFR(c,&bf);CK("and given the wallpaper (or told there is none)",b.type==TF_BG&&(b.a?bf>=0:bf<0));
+   struct tfmsg sh=TFR(c,0);CK("and told its picture is not on screen (home)",sh.type==TF_SHOWN&&sh.a==0);
    if(bf>=0){int sl=fcntl(bf,F_GET_SEALS);CK("the wallpaper copy is sealed read-only",sl>=0&&(sl&F_SEAL_WRITE)&&(sl&F_SEAL_GROW));uint8_t*w_=mmap(0,TF_BGSIZE,PROT_READ,MAP_SHARED,bf,0);
      CK("it is the dimmed wallpaper",w_!=MAP_FAILED&&w_[((size_t)1000*TF_W+540)*4]==(uint8_t)(wcall[(size_t)1000*W+540]>>v.red.offset));if(w_!=MAP_FAILED)munmap(w_,TF_BGSIZE);
      CK("a write to it fails",mmap(0,TF_BGSIZE,PROT_WRITE,MAP_SHARED,bf,0)==MAP_FAILED);close(bf);}}
   for(int y=0;y<TF_HMAX;y++)for(int x=0;x<TF_W;x++){uint8_t*q=tb+((size_t)y*TF_W+x)*4;q[0]=x&255;q[1]=y&255;q[2]=77;q[3]=0;}
   uint8_t*hs=snap();TFS(c,TF_FRAME,KBY-TOPY,-1);uint8_t*hs2=snap();CK("on home a frame shows nothing",!memcmp(hs,hs2,(size_t)ST*H));free(hs);free(hs2);
   CK("and is still answered (Texts may draw on)",TFR(c,0).type==TF_DONE);
-  setpage(PG_HOME);act(A_TEXTS);CK("Texts opened from home",tsel==1&&page==PG_APP);CK("its picture is shown",tshown()&&TFPIX(100,50)==px(100,50,77)&&TFPIX(1000,300)==px(1000&255,300&255,77));
+  setpage(PG_HOME);act(A_TEXTS);CK("Texts opened from home",tsel==1&&page==PG_APP);CK("its picture is shown",tshown()&&TFPIX(100,50)==px(100,50,77)&&TFPIX(1000,300)==px(1000&255,300&255,77));ttell();{struct tfmsg q=TFR(c,0);CK("Texts is told its picture is on screen",q.type==TF_SHOWN&&q.a==1);}
   TFS(c,TF_FRAME,KBY-TOPY,-1);CK("each frame is answered",TFR(c,0).type==TF_DONE);
   {uint8_t*a_=snap();vterm_input_write(vt,"\033[2J\033[HSECRET terminal text\r\n",29);vterm_screen_flush_damage(vs);uint8_t*b_=snap();CK("no terminal cell is drawn over Texts' picture",!memcmp(a_+(size_t)ST*TOPY,b_+(size_t)ST*TOPY,(size_t)ST*(KBY-TOPY)));free(a_);free(b_);}
   {T[0].x=500;T[0].y=TOPY+300;tdown(&T[0]);T[0].t=now()-5000;ttick();CK("a long press on it selects nothing",!selon);tup(&T[0]);}
   {TFS(c,TF_FRAME,200,-1);TFR(c,0);CK("below a short frame: plain, not stale",TFPIX(10,199)==px(10,199,77)&&TFPIX(10,400)==px(20,20,19));TFS(c,TF_FRAME,KBY-TOPY,-1);TFR(c,0);}
-  strcpy(pin,"1234");pinl=4;storepin();wipe();lock();CK("locked: Texts' picture is gone",ui==1&&!tshown()&&TFPIX(100,50)!=px(100,50,77));
+  strcpy(pin,"1234");pinl=4;storepin();wipe();lock();CK("locked: Texts' picture is gone",ui==1&&!tshown()&&TFPIX(100,50)!=px(100,50,77));ttell();{struct tfmsg q=TFR(c,0);CK("and Texts is told so",q.type==TF_SHOWN&&q.a==0);}
   {uint8_t*a_=snap();TFS(c,TF_FRAME,KBY-TOPY,-1);TFR(c,0);uint8_t*b_=snap();CK("locked: a new frame draws nothing",!memcmp(a_,b_,(size_t)ST*H));free(a_);free(b_);}
   PT(0);PT(1);PT(2);PT(3);OK_;CK("unlocked: back on Texts' picture",ui==0&&tshown()&&TFPIX(100,50)==px(100,50,77));
   npc=1;memset(&pc[0],0,sizeof pc[0]);pc[0].id=7;pc[0].state=2;pc[0].dir=2;pc[0].secs=-1;strcpy(pc[0].num,"6045550006");phstate();CK("a call covers it",cs==1&&!tshown());{uint8_t*a_=snap();TFS(c,TF_FRAME,KBY-TOPY,-1);TFR(c,0);uint8_t*b_=snap();CK("during a call a frame draws nothing",!memcmp(a_,b_,(size_t)ST*H));free(a_);free(b_);}
@@ -439,7 +441,7 @@ SW("\033[?1000l\033[?1006l");TX(300,400);NOINPUT("no click if the program did no
   setpage(PG_HOME);act(A_TERM);CK("another app opened from home: Texts' picture is hidden",!tsel&&!tshown()&&page==PG_APP&&TFPIX(100,50)!=px(100,50,77));
   setpage(PG_HOME);act(A_TEXTS);CK("Texts again",tshown());TFS(c,TF_HIDE,0,-1);CK("Texts hides its picture: the terminal again",!tshown()&&TFPIX(100,50)!=px(100,50,77));TFS(c,TF_FRAME,KBY-TOPY,-1);TFR(c,0);CK("and shows it again",tshown());
   {int c2=TFC();CK("a second Texts replaces the first",tcl>=0&&!tmem&&!tshown());char z;CK("the first is cut off",recv(c,&z,1,MSG_DONTWAIT)==0);close(c);c=c2;}
-  {int m2=TFMEM(1);TFS(c,TF_HELLO,0,m2);close(m2);TFR(c,0);int bf=-1;TFR(c,&bf);if(bf>=0)close(bf);TFS(c,TF_FRAME,KBY-TOPY,-1);TFR(c,0);CK("the new one shows (its own, blank, picture)",tshown()&&TFPIX(100,50)==px(0,0,0));
+  {int m2=TFMEM(1);TFS(c,TF_HELLO,0,m2);close(m2);for(int q=0;q<4;q++){int bf=-1;TFR(c,&bf);if(bf>=0)close(bf);}TFS(c,TF_FRAME,KBY-TOPY,-1);TFR(c,0);CK("the new one shows (its own, blank, picture)",tshown()&&TFPIX(100,50)==px(0,0,0));
    TFS(c,TF_HELLO,0,-1);CK("a second HELLO drops it",tcl<0&&!tshown());close(c);}
   {unsigned sd=21;int bad=0;for(int i=0;i<300;i++){c=TFC();if(i%3==0){int m3=TFMEM(1);TFS(c,TF_HELLO,0,m3);close(m3);}char g[64];int n=rand_r(&sd)%40;for(int k=0;k<n;k++)g[k]=rand_r(&sd);if(n>=16&&rand_r(&sd)%2)memcpy(g,&(uint32_t){TF_MAGIC},4);send(c,g,n,0);tread();if(ui||cs)bad++;close(c);tread();}
    CK("300 hostile clients: still sane",!bad&&ui==0);}

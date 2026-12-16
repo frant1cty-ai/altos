@@ -12,7 +12,8 @@ S=$(cd $S && pwd); CC="clang --target=$CT --sysroot=$S -fuse-ld=lld"; mkdir -p b
 $CC -O2 -Wall -Wextra -Wno-misleading-indentation -I$S/usr/include/freetype2 -o build/bin/altos-term os/altos-term.c -lvterm -lfreetype -lutil
 $CC -O2 -Wall -Wextra -o build/bin/altos-jail os/altos-jail.c
 $CC -O2 -Wall -Wextra -Wno-misleading-indentation -I$S/usr/include/freetype2 -o build/bin/altos-splash os/altos-splash.c -lfreetype -lm # boot animation, run by altos-ui
-for p in altos-sms altos-texts altos-mms; do $CC -O2 -Wall -Wno-unused-function -Ios/sms -o build/bin/$p os/sms/$p.c; done # libc only
+for p in altos-sms altos-mms; do $CC -O2 -Wall -Wno-unused-function -Ios/sms -o build/bin/$p os/sms/$p.c; done # libc only
+$CC -O2 -Wall -Wno-unused-function -Wno-misleading-indentation -Ios/sms -I$S/usr/include/freetype2 -o build/bin/altos-texts os/sms/altos-texts.c -lfreetype -lm # draws its own pixels (os/sms/texts-px.h)
 $CC -O2 -static -Wall -o build/bin/altos-photo os/photo/altos-photo.c # static: it runs in an empty chroot (/opt/altos-photo)
 $CC -O2 -Wall -o build/bin/altos-mdata os/mobile-data/mdata.c # libc only; /usr/sbin/altos-mdata
 # altos-phoned is built with gcc in the aarch64 build root (qemu), as before: the clang build segfaulted on every start on the
