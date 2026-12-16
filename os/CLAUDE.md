@@ -39,6 +39,7 @@ with an Alpine 3.24 (musl, busybox init) userland. There is no Android running.
 | `/usr/bin/altos-wallpaper`, `/var/lib/altos/wallpaper` | `os/altos-wallpaper` | `altos-wallpaper PICTURE` decodes a picture in the photo jail into the "Photo" wallpaper (AP01, root 0600); altos-term scales it to fill the screen and darkens it. `altos-wallpaper off` moves it aside |
 | `/usr/sbin/altos-audio-up`, `/opt/altos-audio/step` | `os/altos-audio-up`, `os/altos-audio-step` | Speaker at startup: 28 vendor audio modules, audio processor (ADSP), routing |
 | `/usr/bin/altos-splash` | `os/altos-splash.c`, `os/altos-logo.h` | Boot animation (about 9 s): green retro terminal with this boot's first kernel lines, a CRT glitch, a white flash, then the logo on purple with rays, rings, sparks, the "AltOS" wordmark, a loading bar and "Developed by Thomas Booth-MacLean". Draws on fb0 (double-buffered with the pan, ends on the first buffer), sets the backlight to ui.conf's brightness, reads no input. Fonts: DejaVu in `/usr/share/fonts/dejavu`. The design is `os/logo/boot-animation-preview.html`. `altos-splash --bench` times every frame in memory without touching the screen (about 13-19 ms a frame on the phone, 4 threads) |
+| `/usr/share/altos/sounds/ringtone.wav`, `notification.wav` | `os/sounds/` (`tools/mksounds.sh`) | The user's own ringtone (looped while a call rings, 5 ms fade at the loop point) and text sound (played once, at most 5 s), made from the user's "AltOS Ringtone" and "AltOS Notification" files. `altos-ring` plays them; they must be 16-bit PCM WAV at 48 kHz (it has no decoder or resampler). A missing or bad file falls back to the built-in two-note chime (the reason goes to stderr). Replacing a file changes the sound with no rebuild or reboot |
 | `/usr/share/altos/cheatsheet.md` | `CHEATSHEET.md` | The command cheat sheet behind the home screen's Cheat sheet tile. altos-term reads it each time the tile is tapped (at most 128 KB, a regular file, no symlink) and draws it in the monospace font: headings purple, commands on a dark band, tables as the command with its meaning indented under it. Read-only; editing the file changes the page with no rebuild |
 | `/usr/share/altos/fonts/` | `os/fonts/` (`tools/mkfonts.sh`) | AltOS 2.0: Inter (Display ExtraLight, Light, Regular, Medium, SemiBold; SIL Open Font License, `OFL.txt`), cut down to Latin. altos-term uses it for the home and lock screens; without it they fall back to DejaVu |
 | `os/altos-gfx.h`, `os/altos-icons.h` | `os/icons/*.svg`, `tools/mkicons.py` | AltOS 2.0 drawing, built into altos-term: anti-aliased rounded shapes, frosted glass (a blurred copy of the wallpaper, `wblur`), soft tile shadows (baked into `whome`), Inter text (`itext`), and white line icons rasterized at build time (regenerate with `python3 tools/mkicons.py`, needs cairosvg) |
@@ -83,7 +84,7 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
   300 x 210 touch boxes, a see-through status bar, a thin Inter clock. A digit tap redraws only the PIN line (`pinband()`). Dusk is
   the redesign's violet glow with two waves. Tile and key positions, touch areas and every lock rule are unchanged.
   The wallpaper is drawn only behind home and the lock screen (`bgon()`), never behind the terminal, settings, a PIN change or a call.
-- Text alerts: Ring = chime + buzz (`altos-ring-run LEVEL once`), Vibrate = buzz, Silent = nothing; Ring and Vibrate turn the screen on
+- Text alerts: Ring = the text sound (`/usr/share/altos/sounds/notification.wav`, else the built-in chime) + buzz (`altos-ring-run LEVEL once`), Vibrate = buzz, Silent = nothing; Ring and Vibrate turn the screen on
   for about 12 s (locked if a PIN is set). No sound or wake during a call. Tapping the bar line opens Texts; it is never shown while locked.
 - The accent colour is purple (#9370DB, the ACR/ACG/ACB macros in altos-term.c); warnings are red.
 - Signal meters (right of the bar, every page): cell bars from altos-phoned's `S BARS RAT` line (bars 0-4; RAT LTE/5G/3G/2G/EV/1x;
@@ -112,7 +113,7 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
   screen does not turn off 10 s into the call. The status bar shows `speaker`.
   Calls go over 3G (Telus CSFB); VoLTE does not work. Log: /var/lib/altos/calls. Off switch: /etc/altos/phone-off.
   While a call is up, altos-term shows only the call screen (even over the lock screen) and only its buttons work.
-  Ringing: altos-phoned starts `/opt/altos-audio/altos-ring-run LEVEL` (chime on stream hw:0,1 + vibration) while a call rings
+  Ringing: altos-phoned starts `/opt/altos-audio/altos-ring-run LEVEL` (the ringtone `/usr/share/altos/sounds/ringtone.wav`, looped, else the built-in chime, on stream hw:0,1 + a buzz every 4 s) while a call rings
   in; volume buttons send SILENCE. 10 s into a connected call altos-term turns the screen off without locking.
   Never place test calls to numbers the user has not given you in this session, and never to emergency numbers.
   altos-phoned also asks the modem's network service (QMI NAS, QRTR service 3, GET_SIG_INFO 0x4F) for the signal every 15 s on a
