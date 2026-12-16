@@ -15,6 +15,7 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <math.h>
 #include <crypt.h>
 #include <sys/random.h>
 #include <sys/file.h>
@@ -119,8 +120,8 @@ static uint8_t *fb, *scr; static int npg = 1, shown; static long lastpres; stati
 static FT_Library ftl; static FT_Face face[2]; static int nface, base;
 static VTerm *vt; static VTermScreen *vs; static VTermPos cur; static int curvis = 1, dirty = 1;
 static int shift, ctrl, alt, sym, hidden, ui; /* ui: 0 normal, else a PIN screen (6: powering off) */
-enum { PG_APP, PG_HOME, PG_SET, PG_PHONE, PG_CHEAT }; static int page = PG_HOME, pgen;
-enum { A_CLAUDE, A_PHONE, A_TEXTS, A_TUBE, A_MUSIC, A_TERM, A_CHEAT, A_SET, A_LOCK, A_OFF, A_N }; /* home items */
+enum { PG_APP, PG_HOME, PG_SET, PG_PHONE, PG_CHEAT, PG_MAPS }; static int page = PG_HOME, pgen;
+enum { A_CLAUDE, A_PHONE, A_TEXTS, A_TUBE, A_MAPS, A_TERM, A_CHEAT, A_SET, A_LOCK, A_OFF, A_N }; /* home items */
 #define NT 8 /* home tiles */
 enum { P_PAD = 0, P_DEL = 12, P_CALL, P_CONT, P_REC, P_N = P_REC + 3 }; /* phone page items: 12 keys, delete, call, contacts, 3 recent calls */
 /* calls, as reported by altos-phoned. cs: 0 no call, 1 a call is ringing in, 2 in a call. While cs != 0 the call screen
@@ -900,9 +901,9 @@ __attribute__((unused)) static void spawn(const char *cmd) { /* run a command th
 }
 /* ---- home screen and settings. Drawn and handled only while unlocked (ui == 0); every action happens on release. ---- */
 #define WIFI_CMD "exec tmux new-window -S -n wifi 'wifi-connect; echo; echo Done. Tap Home at the top left.; read x'"
-static const char *tname[] = {"Claude", "Phone", "Texts", "YouTube", "Spotify", "Terminal", "Cheat sheet", "Settings"};
+static const char *tname[] = {"Claude", "Phone", "Texts", "YouTube", "Maps", "Terminal", "Cheat sheet", "Settings"};
 static int box(int pg, int i, int *x, int *y, int *w, int *h) {
-  if (pg == PG_CHEAT) return 0; /* no items: the whole page scrolls */
+  if (pg == PG_CHEAT || pg == PG_MAPS) return 0; /* no items: the cheat sheet scrolls; Maps has its own buttons (altos-maps.h) */
   if (pg == PG_HOME) { if (i < NT) { *x = 60 + i % 2 * 500; *y = 590 + i / 2 * 305; *w = 460; *h = 280; }
     else { *x = 60 + (i - NT) * 500; *y = 1880; *w = 460; *h = 160; } return i >= 0 && i < A_N; }
   if (pg == PG_PHONE) {
@@ -915,7 +916,7 @@ static int box(int pg, int i, int *x, int *y, int *w, int *h) {
   *x = 0; *y = 230 + i * 160; *w = W; *h = 160; return i >= 0 && i < S_N;
 }
 static int itemat(int x, int y) {
-  int n = page == PG_HOME ? A_N : page == PG_PHONE ? P_N : page == PG_CHEAT ? 0 : S_OFF + 1;
+  int n = page == PG_HOME ? A_N : page == PG_PHONE ? P_N : page == PG_CHEAT || page == PG_MAPS ? 0 : S_OFF + 1;
   for (int i = 0; i < n; i++) { int bx, by, bw, bh; if (box(page, i, &bx, &by, &bw, &bh) && x >= bx && x < bx + bw && y >= by && y < by + bh) return i; }
   return -1;
 }
@@ -938,9 +939,9 @@ static void homeclock(void) {
   dirty = 1;
 }
 /* Home tile icons (AltOS 2.0): a white line icon on a rounded, coloured badge (tools/mkicons.py, os/icons/). */
-static const int ticon[NT] = {IC_CLAUDE, IC_PHONE, IC_TEXTS, IC_TUBE, IC_MUSIC, IC_TERM, -1, IC_SET};
+static const int ticon[NT] = {IC_CLAUDE, IC_PHONE, IC_TEXTS, IC_TUBE, IC_MAPS, IC_TERM, -1, IC_SET};
 static const unsigned char tbadge[NT][6] = {{0, 0, 0, 0, 0, 0}, {95, 209, 139, 46, 158, 94}, {111, 178, 255, 58, 115, 217}, {255, 122, 107, 216, 57, 43},
-  {74, 222, 128, 21, 163, 74}, {75, 79, 92, 36, 38, 46}, {246, 195, 107, 217, 145, 43}, {154, 163, 181, 92, 100, 120}}; /* top and bottom colours */
+  {79, 209, 197, 31, 148, 136}, {75, 79, 92, 36, 38, 46}, {246, 195, 107, 217, 145, 43}, {154, 163, 181, 92, 100, 120}}; /* top and bottom colours */
 #define BADGE 116
 static void icon(int i, int cx, int cy) { /* the badge centred on (cx, cy) */
   int x = cx - BADGE / 2, y = cy - BADGE / 2; const unsigned char *c = tbadge[i];
@@ -962,7 +963,7 @@ static const char *sleepname(void) { static char b[16]; int q = sleeps[sleepi]; 
 #define SLX 460
 static void drawphitem(int i, int down);
 static void drawitem(int i, int down) {
-  int x, y, w, h; if (ui || cs || page == PG_APP || page == PG_CHEAT || !box(page, i, &x, &y, &w, &h)) return;
+  int x, y, w, h; if (ui || cs || page == PG_APP || page == PG_CHEAT || page == PG_MAPS || !box(page, i, &x, &y, &w, &h)) return;
   if (page == PG_PHONE) { drawphitem(i, down); return; }
   bgfill(x, y, w, h); dirty = 1;
   if ((page == PG_HOME && i == A_OFF) || (page == PG_SET && i == S_OFF) || (page == PG_HOME && i == A_LOCK)) { /* buttons */
@@ -1297,6 +1298,7 @@ static void cscroll(int d) { if (ui || cs || page != PG_CHEAT) return; int rows 
   if (d > 0) { memmove(fb + (size_t)CY0 * ST, fb + (size_t)CY0 * ST + d * rb, n * rb); for (int r = n; r < rows; r++) crow(r); }
   else { memmove(fb + (size_t)CY0 * ST - d * rb, fb + (size_t)CY0 * ST, n * rb); for (int r = 0; r < -d; r++) crow(r); }
   cbar(); dirty = 1; }
+#include "altos-maps.h" /* the Maps page */
 static void redraw(void) {
   if (ui) { if (ui != 6) drawpin(); return; }
   if (cs) { drawcall(1); return; }
@@ -1305,6 +1307,7 @@ static void redraw(void) {
   if (page == PG_APP && pshow) pdraw();
   else if (page == PG_APP) { VTermRect all = {0, ROWS, 0, COLS}; vterm_screen_flush_damage(vs); damage(all, 0); drawkb(); barpaint(); }
   else if (page == PG_PHONE) { for (int i = 0; i < P_N; i++) drawphitem(i, 0); drawnumber(); }
+  else if (page == PG_MAPS) mdraw();
   else if (page == PG_CHEAT) { utext("Cheat sheet", 60, 150, 60, 240, 238, 230, 20, 20, 19, 1); logo(W - 60 - logow(120), 90, 120); cdraw(); }
   else { if (page == PG_SET) { utext("Settings", 60, 150, 60, 240, 238, 230, 20, 20, 19, 1); logo(W - 60 - logow(120), 90, 120);
       utext("AltOS \xc2\xb7 Developed by Thomas Booth-MacLean", W / 2, 2100, 28, 165, 160, 150, 20, 20, 19, 0); }
@@ -1315,9 +1318,11 @@ static void setpage(int p) {
   if (ui || cs) return;
   if (p == PG_PHONE) { pmsg[0] = 0; phsend("SEEN"); }
   if (p != PG_APP) vblock(); /* the picture pauses and vanishes while home or settings is up */
+  if (page == PG_MAPS && p != PG_MAPS) mleave();
   offt = 0; page = p; dropt(); shift = ctrl = alt = 0; sym = 0; redraw(); vallow();
 }
 static void bright_at(int x) { int b = 10 + (x - SLX) * 245 / (W - 80 - SLX); bright = b < 10 ? 10 : b > 255 ? 255 : b; if (on) light(bright); drawitem(S_BRIGHT, 1); }
+__attribute__((unused)) static void openmusic(void) { if (vsock >= 0) vsend(V_STOP, 0); setpage(PG_APP); OPEN_APP(MUSIC_CMD); msync_until = now() + 120000; msync_next = 0; mtick(); } /* Spotify: no tile since Maps took its place */
 static void opentexts(void) { if (vsock >= 0) vsend(V_STOP, 0); bannert = 0; setpage(PG_APP); OPEN_TEXTS(); } /* the picture would cover it */
 static void act(int i) {
   if (page == PG_PHONE) { phact(i); return; }
@@ -1328,7 +1333,7 @@ static void act(int i) {
     case A_CLAUDE: setpage(PG_APP); OPEN_APP("tmux select-window -t main:0 2>/dev/null || exec tmux new-window -t main:0 /usr/bin/altos-session"); return;
     case A_TEXTS: opentexts(); return;
     case A_TUBE: mtalk("playpause\n", M_IFPLAYING); setpage(PG_APP); if (vsock < 0) vstart(); /* one player on the speaker at a time */ else OPEN_APP("exec tmux select-window -t main:youtube"); return;
-    case A_MUSIC: if (vsock >= 0) vsend(V_STOP, 0); setpage(PG_APP); OPEN_APP(MUSIC_CMD); msync_until = now() + 120000; msync_next = 0; mtick(); return;
+    case A_MAPS: mopen(); setpage(PG_MAPS); return;
     case A_TERM: setpage(PG_APP); OPEN_APP("exec tmux new-window -S -n shell 'exec bash -l'"); return;
     case A_CHEAT: cload(); setpage(PG_CHEAT); return;
     case A_SET: setpage(PG_SET); return;
@@ -1469,13 +1474,16 @@ static int seltick(void) { if (selbar != 2) return -1; long l = seltoast - now()
 static void pgdown(struct touch *t) {
   t->text = 3; t->done = 1; t->gen = pgen; t->sp = itemat(t->x, t->y);
   if (page == PG_CHEAT) { t->sp = -1; t->py = t->y; return; } /* a drag scrolls; py: where the last whole line was taken */
+  if (page == PG_MAPS) { mdown(t); return; }
   if (t->sp < 0) return;
   if (page == PG_SET && t->sp == S_BRIGHT) bright_at(t->x); else drawitem(t->sp, 1);
 }
 static void pgmove(struct touch *t) {
+  if (page == PG_MAPS) { mmove(t); return; }
   if (page == PG_CHEAT) { if (t->gen == pgen && !ui && !cs && on) { int d = (t->py - t->y) / CH; if (d) { t->py -= d * CH; cscroll(d); } } return; }
   if (t->gen == pgen && !ui && on && page == PG_SET && t->sp == S_BRIGHT) bright_at(t->x); }
 static void pgup(struct touch *t) {
+  if (page == PG_MAPS) { mup(t); return; }
   int i = t->sp; if (t->gen != pgen || ui || cs || !on || page == PG_APP || i < 0) return;
   if (page == PG_SET && i == S_BRIGHT) { saveui(); drawitem(i, 0); return; }
   if (itemat(t->x, t->y) != i) { drawitem(i, 0); return; } /* slid off: nothing happens */
@@ -1622,20 +1630,24 @@ int main(int argc, char **argv) {
     long wait = 16 - (now() - lastpres); /* at most one frame a refresh (60 Hz): a page is never written while it may still be shown */
     if (dirty && on && wait <= 0) present();
     phconnect();
-    struct pollfd p[7] = {{pty_fd, POLLIN, 0}, {tfd, POLLIN, 0}, {pfd, POLLIN, 0}, {vsock, POLLIN, 0}, {gfd, POLLIN, 0}, {phfd, POLLIN, 0}, {pino, POLLIN, 0}};
+    mcheck(); /* the Maps helpers run only while its page is up */
+    struct pollfd p[9] = {{pty_fd, POLLIN, 0}, {tfd, POLLIN, 0}, {pfd, POLLIN, 0}, {vsock, POLLIN, 0}, {gfd, POLLIN, 0}, {phfd, POLLIN, 0}, {pino, POLLIN, 0}, {mtout, POLLIN, 0}, {mgout, POLLIN, 0}};
     int a = ttick(), b_ = idle(); if (a < 0 || b_ < a) a = b_;
     offtick(); if (offt && a > 200) a = 200;
     voltick(); if (volshow && (a < 0 || a > 100)) a = 100;
     bantick(); if (bannert && (a < 0 || a > 500)) a = 500;
     calltick(); if (conn_t && on && (a < 0 || a > 1000)) a = 1000;
     mtick(); if (msync_until && (a < 0 || a > 1000)) a = 1000;
+    { int m_ = maptick(); if (m_ >= 0 && (a < 0 || a > m_)) a = m_; }
     if (dirty && on && (a < 0 || a > wait)) a = wait > 0 ? wait : 0;
     if (phfd < 0 && (a < 0 || a > 5000)) a = 5000;
-    if (poll(p, 7, a) < 0) { if (errno != EINTR) break; continue; }
+    if (poll(p, 9, a) < 0) { if (errno != EINTR) break; continue; }
     if (on && now() >= nextst) { status(0); nextst = now() + 5000; }
     if (p[3].fd >= 0 && p[3].fd == vsock && p[3].revents) vread();
     if (p[5].fd >= 0 && p[5].fd == phfd && p[5].revents) phread();
     if (pino >= 0 && p[6].revents) pnotify();
+    if (p[7].fd >= 0 && p[7].fd == mtout && p[7].revents) mtread();
+    if (p[8].fd >= 0 && p[8].fd == mgout && p[8].revents) mgread();
     if (p[0].revents) {
       char b[16384]; ssize_t k; int tot = 0;
       while (tot < 131072 && (k = read(pty_fd, b, sizeof b)) > 0) { vterm_input_write(vt, b, k); tot += k; }
@@ -1659,5 +1671,5 @@ int main(int argc, char **argv) {
       }
     }
   }
-  vend(); int st = 0; waitpid(pid, &st, WNOHANG); return 0;
+  vend(); mtstop(); mgstop(); int st = 0; waitpid(pid, &st, WNOHANG); return 0;
 }

@@ -64,6 +64,7 @@ cd ~/Projects/claude-s62
 |---|---|
 | ⚠️ `sh tools/install.sh` | Installs Spotify and Texts/SMS/MMS from `build/`. Keeps old copies as `.good`. Does not reboot. |
 | ⚠️ `sh tools/install-cheat.sh` | Installs this cheat sheet on the phone (the Cheat sheet tile) and the altos-term that shows it. Does not reboot. |
+| ⚠️ `sh tools/install-maps.sh` | Installs Maps (the tile that replaced Spotify): altos-term, the tile helper jail `/opt/altos-maps`, `altos-gps`. Does not reboot. |
 | ⚠️ `sh tools/install-photo.sh` | Installs the photo viewer, new Texts and new altos-term. Does not reboot. |
 | ⚠️ `sh tools/ssh.sh /usr/sbin/altos-reboot` | Cleanly restarts the phone. New installs take effect after this. |
 | ⚠️ `sh tools/ssh.sh 'altos-reboot bootloader'` | Restarts into fastboot mode. |

@@ -28,7 +28,7 @@ Read the safety rules before touching the phone.
 Installed on the phone and confirmed working by the user:
 - Bootloader unlocked; AltOS on userdata (p69, ext4 label `ALTOS`); `boot_b` holds `build/altos-boot.img`; slot b marked
   successful.
-- `altos-term` (`os/altos-term.c`): framebuffer terminal, home screen (Claude, Phone, Texts, YouTube, Spotify, Terminal,
+- `altos-term` (`os/altos-term.c`): framebuffer terminal, home screen (Claude, Phone, Texts, YouTube, Maps (was Spotify), Terminal,
   Cheat sheet, Settings; Wi-Fi is in Settings), Settings page, phone-style and terminal keyboards, PIN lock, volume buttons and level bar, YouTube frames,
   dialer and call screens (shown over the lock screen), screen off 10 s into a call without locking. Purple accent
   (#9370DB, the `ACR/ACG/ACB` macros); warnings red. Each replaced binary on the phone is kept as `.good`.
@@ -143,6 +143,14 @@ Written and tested here, NOT installed on the phone yet (2026-12-16), branch `ri
 
 Merged to main 2026-12-16 (branch `release`): altos-2-all + faster cheat-sheet scrolling + `copy-paste` + `ringtone`. Install on top of
 install-all.sh: `tools/install-release.sh` (altos-term, altos-ring, the two sounds), then reboot.
+
+Written and tested here, NOT installed on the phone yet (2026-12-16), branch `maps` (on main 0ac7633):
+- Maps replaces the Spotify home tile (Spotify's code is kept, with no tile). `os/altos-maps.h` (the page, in altos-term), `os/maps/altos-maptiles.c`
+  (jailed tile fetch/cache/decode, uid 5004, `/opt/altos-maps`), `os/maps/altos-gps.c` (root, the modem's QMI LOC GPS). Pan, pinch, double tap,
+  zoom buttons, follow me, drop pin (button or long press), Copy coordinates to the clipboard, GPS on/off. Search is a placeholder (toast).
+  OSM tile policy: distinct User-Agent, cache, attribution on screen, no bulk/offline downloads. GPS never tried on the real modem yet.
+  Build `tools/mkbins.sh`, install `tools/install-maps.sh`, reboot. Tests: altos-term 671 checks (lock, call and screen-off rules broken on purpose
+  fail their tests), `python3 os/maps/test_maptiles.py DIR` (29), `python3 os/maps/test_gps.py DIR` (13), test_phoned failed=0.
 
 One install for all three (branch `altos-2-all` = altos-2 + speakerphone): `tools/install-all.sh` (altos-term, altos-phoned,
 altos-callaudio, the Inter fonts), then reboot.

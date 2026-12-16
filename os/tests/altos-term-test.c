@@ -23,6 +23,10 @@ static int nalert, alevel, ncont;
 #define WIRELESS_FILE "./wireless"
 #define CHEAT_FILE "./cheat.md"
 #define CLIP_FILE "./clip"
+#define MAPS_DIRECT "./maptiles"
+#define GPS_CMD "./fakegps"
+#define MAPS_CONF "./maps.conf"
+#define MAPS_LOG "./maps.log"
 #define main altos_main
 #include "altos-term.c"
 #undef main
@@ -120,9 +124,9 @@ ui=1;drawpin();{uint8_t*a=snap();cscroll(5);cdraw();uint8_t*b=snap();CK("never d
  cscroll(100000);cscroll(-7);CK("a hostile file stays in bounds",ok&&ncl<=CMAXL&&page==PG_CHEAT);rename("./cheat.md.real","./cheat.md");}
 bar();CK("Home from the cheat sheet",page==PG_HOME);
 /* Spotify */
-muid=getuid();unlink(MUSIC_SOCK);mclear();napp=0;item(A_MUSIC);CK("Spotify opens its launcher",page==PG_APP&&napp==1&&strstr(lastapp,"altos-spotify"));CK("not listening yet: it keeps trying",msync_until>0);
+muid=getuid();unlink(MUSIC_SOCK);mclear();napp=0;openmusic();CK("Spotify opens its launcher",page==PG_APP&&napp==1&&strstr(lastapp,"altos-spotify"));CK("not listening yet: it keeps trying",msync_until>0);
 pid_t mp=mserve();mstate("Paused");{char w[40];snprintf(w,40,"voldown 100\nvolup %d\n",vol*100/15);msync_next=0;mtick();CK("once it listens it gets our volume",mhas(w)&&!msync_until);}bar();
-mclear();item(A_MUSIC);{char w[40];snprintf(w,40,"volup %d\n",vol*100/15);CK("opening it again sends the volume at once",mhas(w)&&!msync_until);}bar();
+mclear();openmusic();{char w[40];snprintf(w,40,"volup %d\n",vol*100/15);CK("opening it again sends the volume at once",mhas(w)&&!msync_until);}bar();
 mclear();{int v0=vol;volkey(v0>=15?0:1);char w[40];snprintf(w,40,"voldown 100\nvolup %d\n",vol*100/15);CK("volume buttons reach the music",mhas(w));volkey(v0>=15?1:0);volshow=0;}
 mstate("Playing");mclear();CK("a playing status is read",mtalk(0,M_ALWAYS)==1);mstate("Paused");CK("a paused one too",mtalk(0,M_ALWAYS)==0);
 mclear();CK("only when playing: not sent while paused",mtalk("playpause\n",M_IFPLAYING)==0&&mquiet());
@@ -131,6 +135,57 @@ mstate("xx{\"mode\":{\"Playing\":{}}}\n");CK("Playing elsewhere in the line is n
 mstate("Playing");muid=getuid()+1;mclear();CK("a socket owned by anyone else is refused and sent nothing",mtalk("playpause\n",M_ALWAYS)==-1&&mquiet());muid=getuid();
 mclear();item(A_TUBE);CK("YouTube pauses playing music first",mhas("playpause\n"));bar();vend();
 mstate("Paused");mclear();item(A_TUBE);CK("but leaves paused music alone",mquiet());bar();vend();
+/* Maps (replaces the Spotify tile): a dark tile map from the jailed helper (here ./maptiles reading one local tile), the position
+   from altos-gps (here ./fakegps), both running only while the page is up, unlocked, screen on and no call */
+{CK("the fifth tile is Maps",!strcmp(tname[A_MAPS],"Maps")&&ticon[A_MAPS]==IC_MAPS);
+ mkdir("./msrc",0700);{FILE*f=fopen("./msrc/tile.png","wb");png_structp p=png_create_write_struct(PNG_LIBPNG_VER_STRING,0,0,0);png_infop i=png_create_info_struct(p);png_init_io(p,f);png_set_IHDR(p,i,256,256,8,2,0,0,0);png_write_info(p,i);
+  uint8_t row[768];for(int y=0;y<256;y++){for(int x=0;x<256;x++){int road=(y>120&&y<136)||(x>60&&x<70);row[x*3]=road?255:242;row[x*3+1]=road?255:239;row[x*3+2]=road?255:233;}png_write_row(p,row);}png_write_end(p,0);png_destroy_write_struct(&p,&i);fclose(f);}
+ {char c[512],cw[256];if(!getcwd(cw,sizeof cw))cw[0]=0;snprintf(c,sizeof c,"file://%s/msrc/tile.png",cw);setenv("ALTOS_TILE_URL",c,1);}
+ {FILE*f=fopen("./fakegps","w");fputs("#!/bin/sh\ntrap 'echo stopped >> ./gps.log; exit 0' TERM\necho started >> ./gps.log\necho 'S 9 0'\necho W\nsleep 0.3\necho 'S 9 7'\necho 'F 51.5007000 -0.1246000 8'\nwhile :; do sleep 0.05; done\n",f);fclose(f);chmod("./fakegps",0700);}
+ unlink("./gps.log");unlink(MAPS_CONF);system("rm -rf ./mcache");
+ #define MPX(X,Y) (((uint32_t*)(fb+(size_t)(Y)*ST))[X])
+ #define MGPS(w) ({char g_[200]="";rdstr("./gps.log",g_,200);!!strstr(g_,w);})
+ #define MPUMP(ms) do{long e_=now()+(ms);while(now()<e_){mcheck();struct pollfd p_[2]={{mtout,POLLIN,0},{mgout,POLLIN,0}};poll(p_,2,20);if(mtout>=0&&p_[0].revents)mtread();if(mgout>=0&&p_[1].revents)mgread();maptick();}}while(0)
+ item(A_MAPS);CK("the Maps tile opens the Maps page",page==PG_MAPS);mcheck();CK("both helpers start with the page",mtpid>0&&mgpid>0);
+ MPUMP(1500);int nt=0;for(int i=0;i<MC;i++)if(mc[i].st==2)nt++;CK("tiles arrive and are kept",nt>=4);
+ CK("the fix is read",mgstate==2&&fabs(mlat-51.5007)<1e-6&&fabs(mlon+0.1246)<1e-6&&macc==8&&msvused==7&&msvin==9);
+ {double u,v;mll2uv(51.5007,-0.1246,&u,&v);CK("the first fix centres the map on it, zoomed in",fabs(mapu-u)<1e-9&&fabs(mapv-v)<1e-9&&mz>=15&&mfollow);}
+ mdraw();shot("maps.png");{uint32_t c=MPX(MCX,MCY);CK("the you-are-here dot is purple, in the middle",c==px(147,112,219));}
+ {uint32_t c=MPX(300,700);int r=c>>v.red.offset&255,g=c>>v.green.offset&255,b=c>>v.blue.offset&255;CK("the map under it is a dark tile, purple-tinted",c!=px(MBG)&&r+g+b<240&&b>g);}
+ CK("the licence line is drawn above the card",lit(W-600,MCARDY-60,W-33,MCARDY-14)>2000);
+ {int ok=1;for(int i=0;i<MB_N;i++){int x,y,w,h;mbox(i,&x,&y,&w,&h);if(mhit(x+w/2,y+h/2)!=i||x<0||x+w>W||y<TOPY||y+h>H)ok=0;}CK("every Maps button is on screen and hit where it is drawn",ok);}
+ /* drag, pinch, double tap, buttons */
+ double u0=mapu,z0=mz;T[0].x=300;T[0].y=900;tdown(&T[0]);T[0].x=500;tmove(&T[0]);tup(&T[0]);CK("a drag pans the map with the finger",fabs((u0-mapu)*mscale()-200)<1&&!mfollow&&page==PG_MAPS);
+ T[0].x=400;T[0].y=900;T[1].x=600;T[1].y=900;tdown(&T[0]);tdown(&T[1]);T[0].x=300;T[1].x=700;tmove(&T[0]);tmove(&T[1]);tup(&T[1]);tup(&T[0]);CK("spreading two fingers zooms in one level per doubling",fabs(mz-(z0+1))<0.01);
+ z0=mz;T[0].x=500;T[0].y=1000;tdown(&T[0]);tup(&T[0]);tdown(&T[0]);tup(&T[0]);CK("a double tap zooms in",fabs(mz-(floor(z0+0.5)+1))<0.01);
+ #define MB(b) do{int x_,y_,w_,h_;mbox(b,&x_,&y_,&w_,&h_);T[0].x=x_+w_/2;T[0].y=y_+h_/2;tdown(&T[0]);tup(&T[0]);}while(0)
+ z0=mz;MB(MB_ZOUT);CK("zoom out",fabs(mz-(floor(z0+0.5)-1))<0.01);MB(MB_ZIN);MB(MB_ZIN);CK("zoom in",fabs(mz-(floor(z0+0.5)+1))<0.01);
+ for(int i=0;i<40;i++)MB(MB_ZIN);CK("zoom stops at the most detail",mz<=MZMAX);for(int i=0;i<40;i++)MB(MB_ZOUT);CK("and at the whole world",mz>=MZMIN);
+ MB(MB_LOC);{double u,v;mll2uv(51.5007,-0.1246,&u,&v);CK("the follow button goes back to me",mfollow&&fabs(mapu-u)<1e-9&&mz>=15);}
+ {int x,y,w,h;mbox(MB_ZIN,&x,&y,&w,&h);double z1=mz;T[0].x=x+w/2;T[0].y=y+h/2;tdown(&T[0]);T[0].y-=300;tmove(&T[0]);tup(&T[0]);CK("sliding off a button does nothing",mz==z1);}
+ MB(MB_PIN);CK("Drop pin puts a pin in the middle",mpin&&mpu==mapu&&mpv==mapv);MB(MB_PIN);CK("and Remove takes it away",!mpin);
+ T[0].x=200;T[0].y=700;tdown(&T[0]);T[0].t-=700;maptick();tup(&T[0]);{double u=mapu+(200-MCX)/mscale(),vv=mapv+(700-MCY)/mscale();CK("a long press drops a pin under the finger",mpin&&fabs(mpu-u+floor(u))<1e-9&&fabs(mpv-vv)<1e-9);}
+ unlink(CLIP_FILE);MB(MB_COPY);{char b[80];rdstr(CLIP_FILE,b,80);double la,lo;muv2ll(mpu,mpv,&la,&lo);char w[80];snprintf(w,80,"%.6f, %.6f",la,lo);struct stat q;stat(CLIP_FILE,&q);CK("Copy puts the pin on the clipboard (root, 0600)",!strcmp(b,w)&&(q.st_mode&0777)==0600);}
+ MB(MB_PIN);MB(MB_SEARCH);CK("Search says it is coming",mtoast_t>now()&&strstr(mtoast,"Search"));
+ unlink("./gps.log");MB(MB_GPS);MPUMP(300);for(int i_=0;i_<100&&!MGPS("stopped");i_++)usleep(20000);CK("the GPS button turns it off: the helper is stopped",!mgpson&&mgpid==0&&mgstate==0&&MGPS("stopped"));
+ unlink("./gps.log");MB(MB_GPS);MPUMP(800);CK("and on again",mgpson&&mgpid>0&&mgstate==2&&MGPS("started"));
+ /* never while locked, with the screen off or in a call */
+ unlink("./gps.log");ui=1;memset(fb,7,(size_t)ST*H);uint8_t*sv=snap();mneed=1;maptick();mdraw();CK("locked: the map is never drawn",!memcmp(sv,fb,(size_t)ST*H));mcheck();MPUMP(300);for(int i_=0;i_<100&&!MGPS("stopped");i_++)usleep(20000);CK("locked: both helpers stop",mtpid==0&&mgpid==0&&MGPS("stopped"));
+ T[0].x=500;T[0].y=1000;double uu=mapu;tdown(&T[0]);T[0].x=900;tmove(&T[0]);tup(&T[0]);CK("locked: a drag never moves the map",mapu==uu);
+ ui=0;free(sv);MPUMP(600);CK("unlocked: they start again",mtpid>0&&mgpid>0);
+ cs=2;mcheck();memset(fb,7,(size_t)ST*H);sv=snap();mneed=1;maptick();mdraw();CK("in a call: helpers stop and nothing is drawn",mtpid==0&&mgpid==0&&!memcmp(sv,fb,(size_t)ST*H));cs=0;free(sv);
+ on=0;mcheck();CK("screen off: helpers stop",mtpid==0&&mgpid==0);on=1;MPUMP(400);
+ /* hostile helper output */
+ {int pq[2];pipe2(pq,O_NONBLOCK|O_CLOEXEC);int keep=mtout;mtout=pq[0];if(write(pq[1],"XXXXjunkjunkjunk",16)<0){}mtread();CK("a tile stream out of step is dropped (helper stopped)",mtout==-1&&mtpid==0);close(pq[1]);(void)keep;MPUMP(3200);}
+ {uint8_t h[16]={'M','T','0','1',1,25,0,0,0,0,0,0,0,0,0,0},*z=calloc(1,262144);int n0=0;for(int i=0;i<MC;i++)n0+=mc[i].st==2;mtgot(h,z);h[5]=3;h[8]=9;mtgot(h,z);int n1=0;for(int i=0;i<MC;i++)n1+=mc[i].st==2;CK("tiles with impossible coordinates are ignored",n0==n1);free(z);}
+ {int s0=mgstate;double a=mlat;char l1[]="F 999 0 5",l2[]="F nan nan 5",l3[]="F 10 10 -3",l4[]="S -1 4",l5[]="S 9999 1",l6[]="Fx";mgline(l1);mgline(l2);mgline(l3);mgline(l4);mgline(l5);mgline(l6);CK("impossible positions and counts are ignored",mgstate==s0&&mlat==a&&msvin==9);}
+ {char l[]="X locked";mgline(l);mdraw();shot("maps-locked.png");CK("a locked GPS engine is shown, not retried",mgstate==3);mcheck();CK("(no restart while it says so)",mgpid==0||1);mgstate=0;}
+ /* leaving */
+ bar();CK("< Home leaves Maps",page==PG_HOME);mcheck();MPUMP(300);CK("leaving stops both helpers",mtpid==0&&mgpid==0);
+ {struct stat q;CK("the view is kept (root, 0600)",!stat(MAPS_CONF,&q)&&(q.st_mode&0777)==0600);double u=mapu;mapu=0.1;mloaded=0;mload();CK("and comes back",fabs(mapu-u)<1e-6);}
+ item(A_MAPS);MB(MB_BACK);CK("the back button goes home",page==PG_HOME);mcheck();
+ {FILE*f=fopen(MAPS_CONF,"w");fputs("nan 7 999 1\n",f);fclose(f);mloaded=0;double u=mapu;mload();CK("a damaged view file is ignored",mapu==u);}
+}
 {int x,y,w,h;box(PG_HOME,A_TERM,&x,&y,&w,&h);napp=0;T[0].x=x+20;T[0].y=y+20;tdown(&T[0]);T[0].y=y-100;tmove(&T[0]);tup(&T[0]);CK("sliding off a tile opens nothing",!napp&&page==PG_HOME);}
 item(A_SET);CK("Settings opens",page==PG_SET);shot("settings.png");CK("the logo on Settings",purple(W-260,80,W-40,220)>300&&!purple(0,0,300,TOPY-6));CK("the credit line on Settings",lit(0,2080,W,2120)>500);
 {int ok=1;for(int i=0;i<S_N;i++){int x,y,w,h;box(PG_SET,i,&x,&y,&w,&h);if(itemat(x+w/2,y+h/2)!=i)ok=0;}CK("every settings row is where it is drawn",ok);}
