@@ -267,12 +267,13 @@ static void present(void) { /* show the finished frame in fb (see fb above) */
 }
 static void light(int n) { int d = open("/sys/class/leds/lcd-backlight/brightness", O_WRONLY | O_CLOEXEC); if (d >= 0) { dprintf(d, "%d", n); close(d); } }
 static long now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+#include "altos-gfx.h" /* AltOS 2.0: anti-aliased shapes, frosted glass, line icons, Inter text */
 /* ---- wallpaper: only behind the home screen and the lock screen (never under the terminal, a call or a PIN change).
    The built in ones are drawn here. "Photo" is WALL_FILE, made by altos-wallpaper from a picture decoded in the photo jail;
    it is checked like a photo (root, 0600, exact size) and darkened so white text stays readable. ---- */
 #define WALLS 4 /* 0 plain, 1..3 built in, WALLS: the photo */
 static const char *wallname[] = {"Plain", "Dusk", "Aurora", "Night", "Photo"};
-static uint32_t *wbuf; static int wmade = -1, wok;
+static uint32_t *wbuf, *wblur, *whome; static int wmade = -1, wok; /* wblur: the wallpaper blurred (behind frosted glass); whome: with the tiles' shadows */
 static double wlen(double x, double y) { double s = x * x + y * y, r = s > 1 ? s / 2 : 1; for (int i = 0; i < 12; i++) r = (r + s / r) / 2; return s ? r : 0; }
 static int wphoto(void) { /* the photo, scaled and cropped to fill the screen (smoothly), darkened; 0 if there is no usable file */
   int d = open(WALL_FILE, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK); struct stat st; uint32_t h[3]; uint8_t *img = 0; int ok = 0; if (d < 0) return 0;
@@ -290,11 +291,41 @@ static int wphoto(void) { /* the photo, scaled and cropped to fill the screen (s
         wbuf[(size_t)y * W + x] = px(o[0] * 3 / 5, o[1] * 3 / 5, o[2] * 3 / 5); } } }
   free(img); return ok;
 }
+static void wglass(void);
+/* Dusk (AltOS 2.0): a violet glow from the top centre and a faint one at the right over deep plum, with two soft waves
+   across the middle (the redesign mockup's background, drawn at 1080 / 390 of its size). */
+static void wbez(float *yt, float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, float sc) {
+  for (int k = 0; k <= 4000; k++) { float t = k / 4000.f, u = 1 - t, bx = u * u * u * x0 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3, by = u * u * u * y0 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3;
+    int X = (int)(bx * sc); if (X >= 0 && X < W) yt[X] = by * sc; } }
+static void wdusk(void) {
+  float sc = (float)W / 390, *w1 = malloc(sizeof(float) * W), *w2 = malloc(sizeof(float) * W); if (!w1 || !w2) { free(w1); free(w2); return; }
+  for (int x = 0; x < W; x++) w1[x] = w2[x] = 1e9f;
+  wbez(w1, 0, 250, 90, 210, 160, 300, 260, 250, sc); wbez(w1, 260, 250, 360, 200, 390, 230, 390, 230, sc);
+  wbez(w2, 0, 300, 110, 270, 200, 350, 300, 300, sc); wbez(w2, 300, 300, 400, 250, 390, 285, 390, 285, sc);
+  for (int x = 1; x < W; x++) { if (w1[x] > 1e8f) w1[x] = w1[x - 1]; if (w2[x] > 1e8f) w2[x] = w2[x - 1]; }
+  static const int bay[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5}; /* ordered dither: no banding in the dark gradients */
+  for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+    double fy = (double)y / H, r, g, b, t, u, a;
+    if (fy < 0.6) { u = fy / 0.6; r = 36 + (18 - 36) * u; g = 22 + (13 - 22) * u; b = 58 + (28 - 58) * u; }
+    else { u = (fy - 0.6) / 0.4; r = 18 + (11 - 18) * u; g = 13 + (9 - 13) * u; b = 28 + (16 - 28) * u; }
+    t = wlen((x - W) / (0.8 * W), (y - 0.7 * H) / (0.4 * H)); /* the faint glow at the right */
+    if (t < 0.7) { a = 0.22 * (1 - t / 0.7); r = 147 * a + r * (1 - a); g = 112 * a + g * (1 - a); b = 219 * a + b * (1 - a); }
+    t = wlen((x - W / 2.0) / (1.2 * W), y / (0.55 * H)); /* the glow from the top */
+    if (t < 0.38) { u = t / 0.38; r = 107 + (58 - 107) * u; g = 63 + (33 - 63) * u; b = 168 + (96 - 168) * u; }
+    else if (t < 0.72) { u = (t - 0.38) / 0.34; r = 58 * (1 - u) + r * u; g = 33 * (1 - u) + g * u; b = 96 * (1 - u) + b * u; }
+    double c1 = y + 0.5 - w1[x], c2 = y + 0.5 - w2[x]; c1 = c1 < 0 ? 0 : c1 > 1 ? 1 : c1; c2 = c2 < 0 ? 0 : c2 > 1 ? 1 : c2; /* the waves, smoothed */
+    a = 0.07 * c1; r = 147 * a + r * (1 - a); g = 112 * a + g * (1 - a); b = 219 * a + b * (1 - a);
+    a = 0.25 * c2; r = 10 * a + r * (1 - a); g = 6 * a + g * (1 - a); b = 18 * a + b * (1 - a);
+    double d = (bay[(y & 3) * 4 + (x & 3)] + 0.5) / 16; int R_ = (int)(r + d), G_ = (int)(g + d), B_ = (int)(b + d);
+    wbuf[(size_t)y * W + x] = px(R_ > 255 ? 255 : R_, G_ > 255 ? 255 : G_, B_ > 255 ? 255 : B_); }
+  free(w1); free(w2);
+}
 static void wmake(void) { /* (re)draw the wallpaper into wbuf when the choice changed */
   if (wmade == wall) return; wmade = wall; wok = 0;
   if (!wall) return;
   if (!wbuf && !(wbuf = malloc((size_t)W * H * 4))) return;
-  if (wall == WALLS) { wok = wphoto(); return; }
+  if (wall == WALLS) { wok = wphoto(); if (wok) wglass(); return; }
+  if (wall == 1) { wdusk(); wok = 1; wglass(); return; }
   uint32_t seed = 12345;
   for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
     double fy = (double)y / H, fx = (double)x / W, r, g, b;
@@ -311,14 +342,26 @@ static void wmake(void) { /* (re)draw the wallpaper into wbuf when the choice ch
   if (wall == 3) for (int i = 0; i < 260; i++) { /* stars, always in the same places */
     seed = seed * 1103515245 + 12345; int x = seed >> 8 & 2047; seed = seed * 1103515245 + 12345; int y = seed >> 8 & 2047; seed = seed * 1103515245 + 12345; int l = 90 + (seed >> 8) % 140, s = (seed >> 20) % 5 == 0 ? 3 : 2;
     if (x >= W - 3 || y >= H * 3 / 5) continue; for (int j = 0; j < s; j++) for (int k = 0; k < s; k++) wbuf[(size_t)(y + j) * W + x + k] = px(l, l, l + 20 > 255 ? 255 : l + 20); }
-  wok = 1;
+  wok = 1; wglass();
 }
 static int bgon(void) { return wall && wok && !cs && ((ui == 1) || (!ui && page == PG_HOME)); }
+static int box(int pg, int i, int *x, int *y, int *w, int *h);
+static void wglass(void) { /* after a new wallpaper: its blurred copy for frosted glass, and the home screen's copy with the tiles' soft shadows */
+  if (!wblur) wblur = malloc((size_t)W * H * 4); if (!whome) whome = malloc((size_t)W * H * 4);
+  if (wblur) gblur(wbuf, wblur, 18);
+  if (whome) { memcpy(whome, wbuf, (size_t)W * H * 4); for (int i = 0; i < NT; i++) { int x, y, w, h; box(PG_HOME, i, &x, &y, &w, &h); rrshadow(whome, W, x, y + 22, w, h, 56, 56, 72); } }
+}
+static const uint32_t *bgsrc(void) { return !bgon() ? 0 : !ui && page == PG_HOME && whome ? whome : wbuf; }
 static void bgfill(int x, int y, int w, int h) { /* the background of the home or lock screen: wallpaper or plain */
   if (!bgon()) { rect(x, y, w, h, 20, 20, 19); return; }
+  const uint32_t *s = bgsrc();
   if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; } if (x + w > W) w = W - x; if (y + h > H) h = H - y;
-  for (int j = 0; j < h; j++) memcpy((uint32_t *)(fb + (size_t)(y + j) * ST) + x, wbuf + (size_t)(y + j) * W + x, (size_t)(w > 0 ? w : 0) * 4);
+  for (int j = 0; j < h; j++) memcpy((uint32_t *)(fb + (size_t)(y + j) * ST) + x, s + (size_t)(y + j) * W + x, (size_t)(w > 0 ? w : 0) * 4);
 }
+/* frosted glass over the home or lock screen: the blurred wallpaper, or the plain background */
+static struct gpaint glass(int r, int g, int b, int a) { struct gpaint p = gsolid(r, g, b, a); if (bgon() && wblur) p.src = wblur; else p.flat = (int)px(20, 20, 19); return p; }
+static void glassbox(int x, int y, int w, int h, int R, int a, int edge) { /* a frosted panel with a lit edge */
+  struct gpaint p = glass(255, 255, 255, a); rrpaint(x, y, w, h, R, &p); rrstroke(x, y, w, h, R, 3, 255, 255, 255, edge * 7 / 4, edge * 2 / 3); }
 #define BG3 (bgon() ? -1 : 20), (bgon() ? -1 : 20), (bgon() ? -1 : 19) /* text background: blend with the wallpaper, or plain */
 /* UI text in DejaVu Sans (proportional). */
 static int utf8(const char *s, uint32_t *cp, int max) {
@@ -549,22 +592,41 @@ static void status(int force) {
   if (volshow && !force) return; /* the volume bar has the line for a moment */
   if (bannert && !ui && !cs) { banner(); return; } /* so does a new text */
   if (!force && !strcmp(key, stold)) return;
-  int wch = strcmp(key, stold) && !force; strcpy(stold, key); rect(0, 0, W, TOPY - 6, 38, 37, 35);
+  int wch = strcmp(key, stold) && !force, glassy = bgon(); strcpy(stold, key); if (glassy) bgfill(0, 0, W, TOPY - 6); else rect(0, 0, W, TOPY - 6, 38, 37, 35);
   int bad = (cap >= 0 && cap <= 15 && !chg) || hot >= 70 || bt >= 45;
   { int my = (TOPY - 6 - MH) / 2, mx = W - 14 - MW; cellmeter(mx, my, MH, csig > 0 && strcmp(crat, "-") ? csig : 0); wifimeter(mx + 44 + 18, my, MH, ws < 0 ? 0 : ws); }
-  text(t, W - 14 - MW - 18 - (int)strlen(t) * CW, 11, bad ? 240 : 200, bad ? 100 : 196, bad ? 100 : 186); if (!ui && !cs && page != PG_HOME) text("< Home", 14, 11, ACR2, ACG2, ACB2);
-  else if (!cs && (ui == 1 || (!ui && page == PG_HOME))) { int lw = logo(16, 9, TOPY - 24); text("AltOS", 16 + lw + 10, 11, ACR2, ACG2, ACB2); } /* the logo where "< Home" goes elsewhere */
+  if (glassy) itext(t, W - 14 - MW - 22, (TOPY - 6) / 2, 30, IF_MED, bad ? 255 : 244, bad ? 120 : 241, bad ? 120 : 250, 236, 2);
+  else text(t, W - 14 - MW - 18 - (int)strlen(t) * CW, 11, bad ? 240 : 200, bad ? 100 : 196, bad ? 100 : 186);
+  if (!ui && !cs && page != PG_HOME) text("< Home", 14, 11, ACR2, ACG2, ACB2);
+  else if (!cs && (ui == 1 || (!ui && page == PG_HOME))) { int lw = logo(16, 9, TOPY - 24); /* the logo where "< Home" goes elsewhere */
+    if (glassy) itext("AltOS", 16 + lw + 12, (TOPY - 6) / 2, 32, IF_SEMI, 201, 182, 242, 256, 1); else text("AltOS", 16 + lw + 10, 11, ACR2, ACG2, ACB2); }
   if (wch && !ui && page == PG_SET) drawitem(S_WIFI, 0);
   dirty = 1;
 }
 static char pin[9], pin1[9], msg[48]; static int pinl, fails; static long until; /* until: end of the wrong-PIN delay */
 static void wipe(void) { explicit_bzero(pin, sizeof pin); pinl = 0; }
 static void ctext(const char *t, int y, int size, int r, int g, int b) { uint32_t cp[48]; int n = 0; while (t[n] && n < 48) { cp[n] = (uint8_t)t[n]; n++; } label(cp, n, W / 2, y, size, r, g, b, 20, 20, 19); }
-static void padkey(int i, const char *l) { uint32_t cp[8]; int n = 0, x = 60 + i % 3 * 330, y = 800 + i / 3 * 240; if (!*l) return; rrect(x, y, 300, 210, 58, 57, 54); while (l[n]) { cp[n] = (uint8_t)l[n]; n++; } label(cp, n, x + 150, y + 105, n == 1 ? 72 : 40, 240, 238, 230, 58, 57, 54); }
+static void padkey(int i, const char *l) { /* a round frosted key centred in its touch box (300 x 210 at 60 + col * 330, 800 + row * 240) */
+  int x = 60 + i % 3 * 330, y = 800 + i / 3 * 240, cx = x + 150, cy = y + 105, D = 188; if (!*l) return;
+  if (!strcmp(l, "Del")) { giconc(IC_DEL, cx, cy, 244, 241, 250, 236); return; } /* delete and cancel have no key behind them */
+  if (!strcmp(l, "Cancel")) { itext(l, cx, cy, 38, IF_MED, 244, 241, 250, 220, 0); return; }
+  if (!strcmp(l, "OK")) { rrfill(cx - D / 2, cy - D / 2, D, D, D / 2, ACR, ACG, ACB, 200); rrstroke(cx - D / 2, cy - D / 2, D, D, D / 2, 3, 255, 255, 255, 90, 40);
+    itext(l, cx, cy, 42, IF_SEMI, 255, 255, 255, 256, 0); return; }
+  glassbox(cx - D / 2, cy - D / 2, D, D, D / 2, 24, 40); itext(l, cx, cy, 78, IF_LIGHT, 244, 241, 250, 256, 0);
+}
 static void drawcall(int full);
 static const char *tsender(void);
-static void lockrow(int y, const char *icon_, const char *s) { /* one notification on the lock screen */
-  rrectr(90, y, W - 180, 62, 31, 40, 39, 37); utext(icon_, 140, y + 31, 30, ACR2, ACG2, ACB2, 40, 39, 37, 0); utext(s, 185, y + 31, 30, 234, 230, 222, 40, 39, 37, 1); }
+static void lockrow(int y, int texts, const char *s) { /* one notification on the lock screen (who, never what) */
+  int x = 88, w = W - 176, h = 92; glassbox(x, y, w, h, 44, 22, 34);
+  if (texts) rrgrad(x + 16, y + 16, 60, 60, 18, 111, 178, 255, 58, 115, 217, 256); else rrgrad(x + 16, y + 16, 60, 60, 18, 95, 209, 139, 46, 158, 94, 256);
+  rrstroke(x + 16, y + 16, 60, 60, 18, 2, 255, 255, 255, 70, 0); giconc(texts ? IC_TEXTS_S : IC_PHONE_S, x + 46, y + 47, 255, 255, 255, 256);
+  itext(s, x + 100, y + h / 2, 34, IF_REG, 244, 241, 250, 256, 1); }
+static void bigclock(const char *a, int size, int cy) { /* "9:41 AM": the time thin and large, AM / PM small beside it */
+  char t[16]; snprintf(t, sizeof t, "%s", a); char *sp = strchr(t, ' '), *ap = sp ? sp + 1 : 0; if (sp) *sp = 0;
+  int as = size * 36 / 100; itrack = -size / 30; int w1 = itextw(t, size, IF_THIN); itrack = 0; int w2 = ap ? itextw(ap, as, IF_LIGHT) + 16 : 0, x = W / 2 - (w1 + w2) / 2;
+  itrack = -size / 30; itext(t, x, cy, size, IF_THIN, 244, 241, 250, 256, 1); itrack = 0;
+  if (ap) itext(ap, x + w1 + 16, cy + (size - as) * 727 / 2000, as, IF_LIGHT, 244, 241, 250, 236, 1);
+}
 static void drawpin(void) {
   if (cs && ui == 1) { drawcall(1); return; } /* a call covers the lock screen; the PIN pad is not usable meanwhile */
   static const char *title[] = {"", "AltOS is locked", "Enter current PIN", "New PIN, 4 to 8 digits", "Enter it again", "PIN to remove lock"};
@@ -575,13 +637,14 @@ static void drawpin(void) {
     time_t t = time(0); struct tm tm; localtime_r(&t, &tm); char a[16], b[64]; lastmin = tm.tm_min;
     if (t < 1700000000) { strcpy(a, "--:--"); b[0] = 0; } else { hm12(a, &tm); snprintf(b, 48, "%s %d %s", dn[tm.tm_wday % 7], tm.tm_mday, mn[tm.tm_mon % 12]); }
     wmake(); bgfill(0, 0, W, H); status(1);
-    utext(a, W / 2, 215, 170, 245, 243, 238, BG3, 0); utext(b, W / 2, 335, 40, 214, 210, 200, BG3, 0);
-    int y = 392;
-    if (tunread) { const char *w = tsender(); snprintf(b, 64, "%d new text%s%s%s", tunread, tunread > 1 ? "s" : "", w ? " \xc2\xb7 " : "", w ? w : ""); lockrow(y, "\xe2\x9c\x89", b); y += 72; }
-    if (pmissed) { snprintf(b, 64, "%d missed call%s", pmissed, pmissed > 1 ? "s" : ""); lockrow(y, "\xe2\x98\x8e", b); }
-    utext(msg[0] ? msg : pinl ? "" : "Enter PIN to unlock", W / 2, 556, 32, msg[0] ? ACR2 : 200, msg[0] ? ACG2 : 196, msg[0] ? ACB2 : 186, BG3, 0);
-  } else { rect(0, 0, W, H, 20, 20, 19); status(1); ctext(title[ui], 360, 48, 234, 230, 222); ctext(msg, 480, 32, ACR2, ACG2, ACB2); }
-  for (int i = 0; i < pinl; i++) rrect(W / 2 - pinl * 30 + i * 60 + 16, 590, 28, 28, ACR, ACG, ACB);
+    bigclock(a, 220, 215); itext(b, W / 2, 362, 42, IF_REG, 244, 241, 250, 210, 0);
+    int y = 418;
+    if (tunread) { const char *w = tsender(); snprintf(b, 64, "%d new text%s%s%s", tunread, tunread > 1 ? "s" : "", w ? " \xc2\xb7 " : "", w ? w : ""); lockrow(y, 1, b); y += 106; }
+    if (pmissed) { snprintf(b, 64, "%d missed call%s", pmissed, pmissed > 1 ? "s" : ""); lockrow(y, 0, b); }
+    itext(msg[0] ? msg : pinl ? "" : "Enter PIN to unlock", W / 2, 672, 36, IF_REG, msg[0] ? ACR2 : 244, msg[0] ? ACG2 : 241, msg[0] ? ACB2 : 250, msg[0] ? 256 : 200, 0);
+    for (int i = 0; i < pinl; i++) rrfill(W / 2 - pinl * 28 + i * 56 + 13, 724, 30, 30, 15, ACR2, ACG2, ACB2, 256); /* one dot a digit */
+  } else { rect(0, 0, W, H, 20, 20, 19); status(1); ctext(title[ui], 360, 48, 234, 230, 222); ctext(msg, 480, 32, ACR2, ACG2, ACB2);
+    for (int i = 0; i < pinl; i++) rrfill(W / 2 - pinl * 30 + i * 60 + 16, 590, 28, 28, 14, ACR, ACG, ACB, 256); }
   for (int i = 0; i < 15; i++) padkey(i, i == 9 && ui != 1 ? "Cancel" : d[i]);
   dirty = 1;
 }
@@ -827,12 +890,35 @@ static void homeclock(void) {
   if (t < 1700000000) { strcpy(a, "--:--"); strcpy(b, "Waiting for the time"); }
   else { hm12(a, &tm); snprintf(b, 48, "%s %d %s", dn[tm.tm_wday % 7], tm.tm_mday, mn[tm.tm_mon % 12]); }
   bgfill(0, TOPY - 6, W, 566 - TOPY);
-  utext(a, W / 2, 300, 190, 240, 238, 230, BG3, 0); utext(b, W / 2, 470, 44, bgon() ? 214 : 165, bgon() ? 210 : 160, bgon() ? 200 : 150, BG3, 0); dirty = 1;
+  bigclock(a, 200, 250); itext(b, W / 2, 390, 42, IF_REG, 244, 241, 250, 200, 0);
+  if (tunread || pmissed) { /* what came in, as a small frosted chip: who and how many, never what */
+    char c[64] = ""; if (tunread) snprintf(c, 32, "%d new text%s", tunread, tunread > 1 ? "s" : "");
+    if (pmissed) snprintf(c + strlen(c), 32, "%s%d missed call%s", tunread ? " \xc2\xb7 " : "", pmissed, pmissed > 1 ? "s" : "");
+    int tw = itextw(c, 32, IF_REG), w = tw + 36 + 16 + 20 + 36, x = W / 2 - w / 2, y = 448, h = 72;
+    glassbox(x, y, w, h, h / 2, 20, 28); rrfill(x + 36, y + h / 2 - 8, 16, 16, 8, 255, 138, 138, 256);
+    itext(c, x + 36 + 16 + 20, y + h / 2, 32, IF_REG, 244, 241, 250, 236, 1); }
+  dirty = 1;
 }
-static void icon(int i, int cx, int cy, int fr, int fg, int fb_, int r, int g, int b) {
-  static const char *ic[] = {"\xe2\x9c\xbb", "\xe2\x98\x8e", "\xe2\x9c\x89", "\xe2\x96\xb6", "\xe2\x99\xab", ">_", "", "\xe2\x9a\x99"}; /* the Cheat sheet tile draws the logo */
-  if (i == A_CHEAT) { int h = 130; logotint(cx - logow(h) / 2, cy - h / 2 - 10, h, fr, fg, fb_); return; } /* the AltOS logo, white like the other icons */
-  utext(ic[i], cx, cy, i == A_TERM ? 90 : 110, fr, fg, fb_, r, g, b, 0);
+/* Home tile icons (AltOS 2.0): a white line icon on a rounded, coloured badge (tools/mkicons.py, os/icons/). */
+static const int ticon[NT] = {IC_CLAUDE, IC_PHONE, IC_TEXTS, IC_TUBE, IC_MUSIC, IC_TERM, -1, IC_SET};
+static const unsigned char tbadge[NT][6] = {{0, 0, 0, 0, 0, 0}, {95, 209, 139, 46, 158, 94}, {111, 178, 255, 58, 115, 217}, {255, 122, 107, 216, 57, 43},
+  {74, 222, 128, 21, 163, 74}, {75, 79, 92, 36, 38, 46}, {246, 195, 107, 217, 145, 43}, {154, 163, 181, 92, 100, 120}}; /* top and bottom colours */
+#define BADGE 116
+static void icon(int i, int cx, int cy) { /* the badge centred on (cx, cy) */
+  int x = cx - BADGE / 2, y = cy - BADGE / 2; const unsigned char *c = tbadge[i];
+  rrfill(x, y + 8, BADGE, BADGE, 36, 0, 0, 0, 40); /* its shadow */
+  if (i == A_CLAUDE) rrfill(x, y, BADGE, BADGE, 36, 255, 255, 255, 46); else rrgrad(x, y, BADGE, BADGE, 36, c[0], c[1], c[2], c[3], c[4], c[5], 256);
+  rrstroke(x, y, BADGE, BADGE, 36, 2, 255, 255, 255, 80, 0);
+  if (i == A_CHEAT) { int h = 96; logotint(cx - logow(h) / 2, cy - h / 2, h, 255, 255, 255); return; } /* the AltOS logo, white like the other icons */
+  giconc(ticon[i], cx, cy, 255, 255, 255, 256);
+}
+static void pill(int x, int y, int w, int h, int ic, const char *s, int down, int armed, int red) { /* the Lock and Power off buttons */
+  int ph = 122, py = y + (h - ph) / 2;
+  if (armed) { rrfill(x, py, w, ph, ph / 2, 196, 58, 48, 256); rrstroke(x, py, w, ph, ph / 2, 3, 255, 255, 255, 70, 30); }
+  else glassbox(x, py, w, ph, ph / 2, down ? 48 : 20, 32);
+  int fr = red && !armed ? 255 : 244, fg = red && !armed ? 154 : 241, fb_ = red && !armed ? 154 : 250, tw = itextw(s, 36, IF_MED), iw = armed ? 0 : 46 + 20, sx = x + w / 2 - (tw + iw) / 2;
+  if (!armed) giconc(ic, sx + 23, py + ph / 2, fr, fg, fb_, 256);
+  itext(s, sx + iw, py + ph / 2, 36, IF_MED, fr, fg, fb_, 256, 1);
 }
 static const char *sleepname(void) { static char b[16]; int q = sleeps[sleepi]; if (!q) return "Never"; snprintf(b, 16, q < 60 ? "%d sec" : "%d min", q < 60 ? q : q / 60); return b; }
 #define SLX 460
@@ -844,15 +930,19 @@ static void drawitem(int i, int down) {
   if ((page == PG_HOME && i == A_OFF) || (page == PG_SET && i == S_OFF) || (page == PG_HOME && i == A_LOCK)) { /* buttons */
     int off = i != A_LOCK || page != PG_HOME, armed = off && offt, r = armed ? 150 : down ? 72 : 46, g = armed ? 52 : down ? 70 : 45, b = armed ? 40 : down ? 66 : 42;
     const char *s = !off ? (haspin() ? "Lock" : "Screen off") : !armed ? "Power off" : plugged() ? "Tap again (may restart)" : "Tap again to power off";
-    rrectr(x, y, w, h, 40, r, g, b); utext(s, x + w / 2, y + h / 2, 36, off && !armed ? 240 : 234, off && !armed ? 115 : 230, off && !armed ? 120 : 222, r, g, b, 0); return; }
-  if (page == PG_HOME) {
-    int c = i == A_CLAUDE, r = c ? (down ? ACRD : ACR) : down ? 72 : 46, g = c ? (down ? ACGD : ACG) : down ? 70 : 45, b = c ? (down ? ACBD : ACB) : down ? 66 : 42;
-    int fr = c ? 250 : 234, fg = c ? 248 : 230, fb_ = c ? 255 : 222;
-    rrectr(x, y, w, h, 36, r, g, b); icon(i, x + w / 2, y + 100, fr, fg, fb_, r, g, b);
-    utext(tname[i], x + w / 2, y + 196, 40, fr, fg, fb_, r, g, b, 0);
-    char mb[24] = ""; if (i == A_PHONE && pmissed) snprintf(mb, 24, "%d missed", pmissed); if (i == A_TEXTS && tunread) snprintf(mb, 24, "%d new", tunread);
-    const char *sub = i == A_PHONE || i == A_TEXTS ? mb : i == A_TUBE && vsock >= 0 ? "Open" : "";
-    int red = (i == A_PHONE && pmissed) || (i == A_TEXTS && tunread); utext(sub, x + w / 2, y + 242, 28, red ? 240 : c ? 230 : 165, red ? 115 : c ? 220 : 160, red ? 120 : c ? 250 : 150, r, g, b, 0); return; }
+    (void)r; (void)g; (void)b; pill(x, y, w, h, off ? IC_POWER : IC_LOCK, s, down, armed, off); return; }
+  if (page == PG_HOME) { /* a frosted tile (Claude's is purple glass): badge, name, and a corner note */
+    int c = i == A_CLAUDE, R = 56;
+    if (c) { struct gpaint p = glass(0, 0, 0, 0); p.r0 = 167; p.g0 = 132; p.b0 = 236; p.r1 = 118; p.g1 = 82; p.b1 = 196; p.a0 = p.a1 = down ? 196 : 236; rrpaint(x, y, w, h, R, &p);
+      rrstroke(x, y, w, h, R, 3, 255, 255, 255, 96, 40); }
+    else glassbox(x, y, w, h, R, down ? 52 : 20, 34);
+    icon(i, x + w / 2, y + 108);
+    itext(tname[i], x + w / 2, y + 220, 40, IF_MED, 244, 241, 250, 256, 0);
+    if (i == A_TEXTS && tunread) { char n[8]; snprintf(n, 8, tunread > 99 ? "99+" : "%d", tunread); int bw = itextw(n, 30, IF_SEMI) + 30; if (bw < 54) bw = 54;
+      rrfill(x + w - 26 - bw, y + 24, bw, 54, 27, 255, 107, 107, 256); itext(n, x + w - 26 - bw / 2, y + 51, 30, IF_SEMI, 255, 255, 255, 256, 0); }
+    if (i == A_PHONE && pmissed) { char n[24]; snprintf(n, 24, "%d missed", pmissed); itext(n, x + w - 34, y + 46, 30, IF_SEMI, 255, 176, 176, 256, 2); }
+    if (i == A_TUBE && vsock >= 0) itext("Open", x + w - 34, y + 46, 30, IF_MED, 244, 241, 250, 170, 2);
+    return; }
   int bg = down ? 38 : 20, cy = y + h / 2, has = haspin(); char val[32] = "";
   rect(x, y, w, h - 1, bg, bg, bg - 1); rect(60, y + h - 1, W - 120, 1, 58, 57, 54);
   static const char *nm[] = {"Brightness", "Wallpaper", "Screen off after", "Sound", "Keyboard", "Extra keys row", 0, 0, "Remove PIN", "Wi-Fi"};
@@ -1001,7 +1091,7 @@ static void phread(void) { /* reports from altos-phoned: "P missed muted", then 
     if (!ok) strcpy(num, "-"); strcpy(c.num, num); if (c.secs > 360000) c.secs = 360000; pc[npc++] = c;
   }
   phstate();
-  if (!cs && !ui && on && page == PG_HOME && pmissed != oldmiss) drawitem(A_PHONE, 0);
+  if (!cs && !ui && on && page == PG_HOME && pmissed != oldmiss) { drawitem(A_PHONE, 0); homeclock(); }
 }
 /* ---- text alerts. altos-texts keeps UNREAD_DIR/UNREAD_NAME (root, 0600) up to date: "U UNREAD NEWEST KEY NEW":
    how many texts are unread, the store line of the newest, its sender (digits, or "-" for a group or a sender with no
@@ -1021,7 +1111,7 @@ static void banner(void) {
 static void bantick(void) { if (bannert && now() > bannert) { bannert = 0; if (!ui && on) status(1); } }
 static void tshow(void) { /* the count changed: badge and lock screen */
   if (!on || ui == 6 || cs) return;
-  if (ui == 1) drawpin(); else if (!ui && page == PG_HOME) drawitem(A_TEXTS, 0);
+  if (ui == 1) drawpin(); else if (!ui && page == PG_HOME) { drawitem(A_TEXTS, 0); homeclock(); }
 }
 static void tnew(void) {
   if (ui == 6 || cs) return; /* never over a call */
@@ -1329,6 +1419,7 @@ int main(int argc, char **argv) {
   if (FT_Init_FreeType(&ftl)) return 1;
   for (int i = 0; i < 2; i++) if (!FT_New_Face(ftl, fp[i], 0, &face[nface])) { FT_Set_Pixel_Sizes(face[nface], 0, 29); nface++; }
   if (!nface) { fprintf(stderr, "no font\n"); return 1; }
+  ifonts(); /* Inter for the home and lock screens */
   int asc = face[0]->size->metrics.ascender >> 6, desc = -(face[0]->size->metrics.descender >> 6); base = (CH - asc - desc) / 2 + asc;
   loadui(); KBY = H - kbh(); COLS = W / CW; ROWS = (KBY - TOPY) / CH;
   rect(0, 0, W, H, 20, 20, 19);

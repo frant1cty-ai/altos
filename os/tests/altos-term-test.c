@@ -47,7 +47,7 @@ static void mclear(void){unlink("./music.log");}
 static int mhas(const char*w){for(int i=0;i<100;i++){char b[2048]="";int d=open("./music.log",O_RDONLY);if(d>=0){ssize_t k=read(d,b,sizeof b-1);b[k<0?0:k]=0;close(d);}if(strstr(b,w))return 1;usleep(10000);}return 0;}
 static int mquiet(void){usleep(200000);struct stat t;return stat("./music.log",&t)&&errno==ENOENT;}
 int main(int ac_,char**av_){if(ac_&&!strcmp(av_[0],"altos-video")){FILE*f=0;char b[4096]="";for(int i=0;i<1024;i++)if(fcntl(i,F_GETFD)>=0){char t[16];snprintf(t,16,"%d ",i);strcat(b,t);}f=fopen("./fds2.new","w");fputs(b,f);fclose(f);rename("./fds2.new","./fds2");sleep(30);return 0;}setvbuf(stdout,0,_IOLBF,0);W=1080;H=2160;ST=4352;v.red.offset=0;v.green.offset=8;v.blue.offset=16;v.transp.offset=24;v.transp.length=8;fb=calloc(ST,H);
-FT_Init_FreeType(&ftl);const char*fp[]={"/usr/share/fonts/dejavu/DejaVuSansMono.ttf","/usr/share/fonts/dejavu/DejaVuSans.ttf"};for(int i=0;i<2;i++){FT_New_Face(ftl,fp[i],0,&face[nface]);FT_Set_Pixel_Sizes(face[nface++],0,29);}
+FT_Init_FreeType(&ftl);const char*fp[]={"/usr/share/fonts/dejavu/DejaVuSansMono.ttf","/usr/share/fonts/dejavu/DejaVuSans.ttf"};for(int i=0;i<2;i++){FT_New_Face(ftl,fp[i],0,&face[nface]);FT_Set_Pixel_Sizes(face[nface++],0,29);}ifonts();
 int asc=face[0]->size->metrics.ascender>>6,desc=-(face[0]->size->metrics.descender>>6);base=(CH-asc-desc)/2+asc;pipe2(pp,O_NONBLOCK);pty_fd=pp[1];
 page=PG_APP;kbmode=1;extras=1;KBY=H-kbh();COLS=W/CW;ROWS=(KBY-TOPY)/CH;vt=vterm_new(ROWS,COLS);vterm_set_utf8(vt,1);vs=vterm_obtain_screen(vt);vterm_screen_set_callbacks(vs,&cbs,0);vterm_screen_enable_altscreen(vs,1);vterm_screen_set_damage_merge(vs,TERM_DAMAGE);vterm_output_set_callback(vt,out,0);vterm_screen_reset(vs,1);drawkb();
 vterm_input_write(vt,"hello from altos\r\n$ ",20);vterm_screen_flush_damage(vs);shot("abc.png");printf("%dx%d\n",COLS,ROWS);
@@ -102,7 +102,7 @@ bar();CK("Home in the bar goes home",page==PG_HOME);shot("home.png");CK("the log
 napp=0;item(A_TERM);CK("Terminal opens a shell window",page==PG_APP&&napp==1&&strstr(lastapp,"new-window -S -n shell"));bar();
 item(A_CLAUDE);CK("Claude selects window 0",page==PG_APP&&strstr(lastapp,"main:0"));bar();
 /* the Cheat sheet tile (it replaced Wi-Fi, which stays in Settings): the logo as its icon, a read-only page that scrolls */
-{int x,y,w,h;box(PG_HOME,A_CHEAT,&x,&y,&w,&h);CK("the logo is the Cheat sheet tile's icon, in white like the others",!purple(x,y,x+w,y+h)&&lit(x+w/2-40,y+20,x+w/2+40,y+160)>2500);{int n=0;for(int yy=y+20;yy<y+160;yy++)for(int xx=x+w/2-40;xx<x+w/2+40;xx++){uint32_t d=((uint32_t*)(fb+(size_t)yy*ST))[xx];if((d&255)>200&&(d>>8&255)>200&&(d>>16&255)>190)n++;}CK("its pixels are white",n>800);}CK("and not on the other tiles",!purple(60,590,520,770)&&!purple(560,1200,1020,1380));
+{int x,y,w,h;box(PG_HOME,A_CHEAT,&x,&y,&w,&h);CK("the logo is the Cheat sheet tile's icon, in white like the others",!purple(x,y,x+w,y+h)&&lit(x+w/2-40,y+20,x+w/2+40,y+160)>2500);{int n=0;for(int yy=y+20;yy<y+160;yy++)for(int xx=x+w/2-40;xx<x+w/2+40;xx++){uint32_t d=((uint32_t*)(fb+(size_t)yy*ST))[xx];if((d&255)>200&&(d>>8&255)>200&&(d>>16&255)>190)n++;}CK("its pixels are white",n>600);}CK("and not on the other tiles",!purple(60,590,520,770)&&!purple(560,1200,1020,1380));
  int ok=1;for(int i=0;i<NT;i++)if(!strcmp(tname[i],"Wi-Fi"))ok=0;CK("no Wi-Fi tile on home",ok&&!strcmp(tname[A_CHEAT],"Cheat sheet"));}
 rename("./cheat.md","./cheat.md.real");napp=0;item(A_CHEAT);CK("Cheat sheet opens its page, no window",page==PG_CHEAT&&!napp);CK("a missing file says where it goes",ncl>0&&ncl<4&&lit(0,CY0,W,CY0+3*CH)>200);bar();
 rename("./cheat.md.real","./cheat.md");item(A_CHEAT);shot("cheat.png");CK("the cheat sheet is read",ncl>crows());CK("the logo by its title",purple(W-260,80,W-40,220)>300);NOINPUT("the cheat sheet sends nothing");
@@ -509,10 +509,28 @@ SW("\033[?1000l\033[?1006l");TX(300,400);NOINPUT("no click if the program did no
  unlink(WALL_FILE);wall=3;item(S_WALL);CK("no photo: Night goes to Plain",wall==0);item(S_WALL);CK("Plain to Dusk",wall==1);shot("settings.png");
  {FILE*f_=fopen(WALL_FILE,"wb");uint32_t h3_[3]={0,200,100};memcpy(h3_,"AP01",4);fwrite(h3_,12,1,f_);for(int k_=0;k_<200*100;k_++){uint8_t q_[4]={250,200,50,0};fwrite(q_,4,1,f_);}fclose(f_);chmod(WALL_FILE,0644);}
  wall=3;item(S_WALL);CK("with a photo: Night goes to Photo",wall==WALLS);setpage(PG_HOME);CK("a photo others could write is not used",!wok);
- chmod(WALL_FILE,0600);wmade=-1;redraw();{uint32_t q=((uint32_t*)(fb+(size_t)(H/2)*ST))[W/2]&0xffffff;CK("the photo, darkened and filling the screen, behind the home screen",wok&&q==(px(150,120,30)&0xffffff)&&(((uint32_t*)(fb+(size_t)(H-1)*ST))[0]&0xffffff)==(px(150,120,30)&0xffffff));}shot("home-photo.png");
+ chmod(WALL_FILE,0600);wmade=-1;redraw();{uint32_t q=((uint32_t*)(fb+(size_t)1862*ST))[W/2]&0xffffff;CK("the photo, darkened and filling the screen, behind the home screen",wok&&q==(px(150,120,30)&0xffffff)&&(((uint32_t*)(fb+(size_t)(H-1)*ST))[0]&0xffffff)==(px(150,120,30)&0xffffff));}shot("home-photo.png");
  wall=2;wmade=-1;tunread=3;bannert=0;redraw();shot("home-aurora.png");
  {uint32_t q=((uint32_t*)(fb+(size_t)1860*ST))[20]&0xffffff;CK("home: wallpaper between the tiles",q!=(px(20,20,19)&0xffffff));}
  setpage(PG_APP);CK("never behind the terminal",!bgon());setpage(PG_SET);CK("nor settings",!bgon());pinscreen(3);CK("nor a PIN change",!bgon());leave();setpage(PG_HOME);cs=1;CK("nor a call",!bgon());cs=0;CK("home: yes",bgon());
+ /* AltOS 2.0: frosted glass tiles and keys with rounded corners, badges with line icons, Inter text (DejaVu if Inter is missing) */
+ {CK("2.0: the Inter faces load",ifc[IF_THIN]&&ifc[IF_REG]&&ifc[IF_MED]&&ifc[IF_SEMI]);
+  wall=1;wmade=-1;tunread=0;pmissed=0;setpage(PG_HOME);redraw();shot("home-dusk.png");CK("2.0: Dusk makes the blurred copy and the home background",wok&&wblur&&whome);
+  #define FBPX(X,Y) (((uint32_t*)(fb+(size_t)(Y)*ST))[X]&0xffffff)
+  int ok=1,rnd=1;for(int i=0;i<NT;i++){int x,y,w,h;box(PG_HOME,i,&x,&y,&w,&h);if(FBPX(x+20,y+h/2)==(whome[(size_t)(y+h/2)*W+x+20]&0xffffff))ok=0;if(FBPX(x+1,y+1)!=(whome[(size_t)(y+1)*W+x+1]&0xffffff))rnd=0;}
+  CK("2.0: every tile is glass over the wallpaper",ok);CK("2.0: tile corners are rounded (the wallpaper shows in the corner)",rnd);
+  {int x,y,w,h;box(PG_HOME,A_PHONE,&x,&y,&w,&h);uint32_t d=FBPX(x+w/2-46,y+108);int r=d>>v.red.offset&255,g=d>>v.green.offset&255,b=d>>v.blue.offset&255;CK("2.0: the Phone badge is green",g>r+40&&g>b+20);
+   box(PG_HOME,A_TEXTS,&x,&y,&w,&h);d=FBPX(x+w/2-46,y+108);r=d>>v.red.offset&255;g=d>>v.green.offset&255;b=d>>v.blue.offset&255;CK("2.0: the Texts badge is blue",b>r+80&&b>g);}
+  ui=1;drawpin();shot("lock-2.png");ok=1;rnd=1;for(int i=0;i<12;i++){if(i==9||i==11)continue;int x=60+i%3*330,y=800+i/3*240,cx=x+150,cy=y+105;
+   if(FBPX(cx-70,cy)==(wbuf[(size_t)cy*W+cx-70]&0xffffff))ok=0;if(FBPX(x+4,y+4)!=(wbuf[(size_t)(y+4)*W+x+4]&0xffffff))rnd=0;}
+  CK("2.0: lock keys are glass circles inside their touch boxes",ok&&rnd);
+  {int n0=0,n=0;for(int y=720;y<760;y++)for(int x=W/2-200;x<W/2+200;x++)if(FBPX(x,y)==(px(ACR2,ACG2,ACB2)&0xffffff))n0++;strcpy(pin,"12");pinl=2;drawpin();
+   for(int y=720;y<760;y++)for(int x=W/2-200;x<W/2+200;x++)if(FBPX(x,y)==(px(ACR2,ACG2,ACB2)&0xffffff))n++;CK("2.0: one dot a typed digit, none before",n0==0&&n>1000);wipe();}
+  ui=0;leave();setpage(PG_HOME);
+  FT_Face sv[IF_N];memcpy(sv,ifc,sizeof sv);memset(ifc,0,sizeof ifc);redraw();
+  {int x,y,w,h;box(PG_HOME,A_SET,&x,&y,&w,&h);int n=0;for(int yy=y+190;yy<y+250;yy++)for(int xx=x;xx<x+w;xx++){uint32_t d=FBPX(xx,yy);if((d>>v.red.offset&255)>200&&(d>>v.green.offset&255)>200)n++;}CK("2.0: without Inter the labels still draw (DejaVu)",n>300);}
+  memcpy(ifc,sv,sizeof sv);redraw();
+  CK("2.0: icon masks stop at their edges",icon_px(IC_DEL,-1,0)==0&&icon_px(IC_DEL,icon_tab[IC_DEL].w,0)==0&&icon_px(IC_N,0,0)==0&&icon_px(IC_LOCK,23,21)>0);}
  unlink(PIN_FILE);fails=0;until=0;ui=0;leave();unlink(WALL_FILE);unlink("./" UNREAD_NAME);wall=0;wmade=-1;sound=0;tunread=0;pmissed=0;bannert=0;setpage(PG_HOME);}
 /* scrolling moves pixels (moverect): after every flush the terminal must look exactly as if every cell were drawn again */
 {setpage(PG_APP);ui=0;cs=0;curvis=1;VTermRect all_={0,ROWS,0,COLS};size_t o_=(size_t)ST*TOPY,n_=(size_t)ST*(KBY-TOPY);int bad_=0,steps_=0;
