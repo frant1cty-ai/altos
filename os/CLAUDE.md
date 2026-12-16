@@ -51,7 +51,8 @@ rebuilt on the phone yet. Tell the user which files you changed so they can be c
 
 ## Facts that took effort to learn
 - `/dev/fb0`: 1080x2160, 32 bpp, stride 4352, RGBA byte order. The driver allocates memory only on `mmap`, and
-  needs `FBIOPAN_DISPLAY` after drawing. Screenshot: `dd if=/dev/fb0 bs=4352 count=2160`.
+  needs `FBIOPAN_DISPLAY` after drawing. It has two pages (`yres_virtual` 4320): altos-splash and altos-term draw off screen
+  and pan to the finished page, so nothing half-drawn is shown. Screenshot: `dd if=/dev/fb0 bs=4352 count=2160 skip=$(cut -d, -f2 /sys/class/graphics/fb0/pan)` (the page shown: altos-term alternates two).
 - Touch is `fts_ts` (multitouch type B); the power key is on `qpnp_pon`. Find input devices by name, not number.
 - Backlight: `/sys/class/leds/lcd-backlight/brightness` (0-255).
 - Wi-Fi needs, within 300 s of boot: `qrtr-ns`, `rmtfs` (file copies in `/rmtfs`), `pd-mapper`, `tftp_server` and

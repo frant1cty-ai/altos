@@ -49,7 +49,7 @@ static int mquiet(void){usleep(200000);struct stat t;return stat("./music.log",&
 int main(int ac_,char**av_){if(ac_&&!strcmp(av_[0],"altos-video")){FILE*f=0;char b[4096]="";for(int i=0;i<1024;i++)if(fcntl(i,F_GETFD)>=0){char t[16];snprintf(t,16,"%d ",i);strcat(b,t);}f=fopen("./fds2.new","w");fputs(b,f);fclose(f);rename("./fds2.new","./fds2");sleep(30);return 0;}setvbuf(stdout,0,_IOLBF,0);W=1080;H=2160;ST=4352;v.red.offset=0;v.green.offset=8;v.blue.offset=16;v.transp.offset=24;v.transp.length=8;fb=calloc(ST,H);
 FT_Init_FreeType(&ftl);const char*fp[]={"/usr/share/fonts/dejavu/DejaVuSansMono.ttf","/usr/share/fonts/dejavu/DejaVuSans.ttf"};for(int i=0;i<2;i++){FT_New_Face(ftl,fp[i],0,&face[nface]);FT_Set_Pixel_Sizes(face[nface++],0,29);}
 int asc=face[0]->size->metrics.ascender>>6,desc=-(face[0]->size->metrics.descender>>6);base=(CH-asc-desc)/2+asc;pipe2(pp,O_NONBLOCK);pty_fd=pp[1];
-page=PG_APP;kbmode=1;extras=1;KBY=H-kbh();COLS=W/CW;ROWS=(KBY-TOPY)/CH;vt=vterm_new(ROWS,COLS);vterm_set_utf8(vt,1);vs=vterm_obtain_screen(vt);vterm_screen_set_callbacks(vs,&cbs,0);vterm_screen_enable_altscreen(vs,1);vterm_screen_set_damage_merge(vs,VTERM_DAMAGE_SCROLL);vterm_output_set_callback(vt,out,0);vterm_screen_reset(vs,1);drawkb();
+page=PG_APP;kbmode=1;extras=1;KBY=H-kbh();COLS=W/CW;ROWS=(KBY-TOPY)/CH;vt=vterm_new(ROWS,COLS);vterm_set_utf8(vt,1);vs=vterm_obtain_screen(vt);vterm_screen_set_callbacks(vs,&cbs,0);vterm_screen_enable_altscreen(vs,1);vterm_screen_set_damage_merge(vs,TERM_DAMAGE);vterm_output_set_callback(vt,out,0);vterm_screen_reset(vs,1);drawkb();
 vterm_input_write(vt,"hello from altos\r\n$ ",20);vterm_screen_flush_damage(vs);shot("abc.png");printf("%dx%d\n",COLS,ROWS);
 {int bad=0;for(int m=0;m<2;m++)for(int e=0;e<2;e++)for(int l=0;l<3;l++){kbmode=m;extras=e;sym=l;if(m&&l==2)continue;KBY=H-kbh();for(int y=KBY;y<H;y++)for(int x=0;x<W;x+=3){int a,b,c;struct key*k=hit(x,y,&a,&b,&c);if(!k||k->c==K_PAD||a<0||a+c>W||(x<a&&a>W/10)||(x>=a+c&&a+c<W-W/10)||!k->w){if(!bad++)printf("   first bad: mode %d extras %d layer %d x %d y %d key %d a %d w %d\n",m,e,l,x,y,k?k->c:-1,a,c);}}}
 CK0("every pixel of every keyboard is exactly one key",!bad);kbmode=1;extras=1;sym=0;KBY=H-kbh();}
@@ -514,5 +514,25 @@ SW("\033[?1000l\033[?1006l");TX(300,400);NOINPUT("no click if the program did no
  {uint32_t q=((uint32_t*)(fb+(size_t)1860*ST))[20]&0xffffff;CK("home: wallpaper between the tiles",q!=(px(20,20,19)&0xffffff));}
  setpage(PG_APP);CK("never behind the terminal",!bgon());setpage(PG_SET);CK("nor settings",!bgon());pinscreen(3);CK("nor a PIN change",!bgon());leave();setpage(PG_HOME);cs=1;CK("nor a call",!bgon());cs=0;CK("home: yes",bgon());
  unlink(PIN_FILE);fails=0;until=0;ui=0;leave();unlink(WALL_FILE);unlink("./" UNREAD_NAME);wall=0;wmade=-1;sound=0;tunread=0;pmissed=0;bannert=0;setpage(PG_HOME);}
+/* scrolling moves pixels (moverect): after every flush the terminal must look exactly as if every cell were drawn again */
+{setpage(PG_APP);ui=0;cs=0;curvis=1;VTermRect all_={0,ROWS,0,COLS};size_t o_=(size_t)ST*TOPY,n_=(size_t)ST*(KBY-TOPY);int bad_=0,steps_=0;
+ const char*seq_[]={"\033[2J\033[H","\033[31mred \033[1mbold\033[0m plain \033[44mblue bg\033[0m tail\r\n","line with a few words in it\r\n","\033[5;20r\033[20H",
+  "\033[32mscrolled inside the region\033[0m\r\n","\033[5H\033M\033MRI at the top","\033[3S","\033[2T","\033[8H\033[2L","\033[9H\033[3M","\033[12H\033[10Gabcdefghij\033[12;12H\033[4@","\033[12;5H\033[3P",
+  "\033[r\033[999H","\033[7mreverse\033[0m\r\n","\033[?25l\r\n\r\nhidden cursor\r\n\033[?25h","x\r\n"};
+ for(int r_=0;r_<40;r_++)for(unsigned q_=0;q_<sizeof seq_/sizeof*seq_;q_++){char b_[160];int k_=snprintf(b_,sizeof b_,"%s%d\r\n",seq_[q_],r_*100+q_);if(q_%3)k_=snprintf(b_,sizeof b_,"%s",seq_[q_]);
+  vterm_input_write(vt,b_,k_);if(rand()%3==0)continue; /* sometimes several writes before one flush, as when the pty has more */
+  vterm_screen_flush_damage(vs);uint8_t*a_=snap();damage(all_,0);uint8_t*c_=snap();steps_++;if(memcmp(a_+o_,c_+o_,n_)){if(!bad_++){size_t z=o_;while(a_[z]==c_[z])z++;printf("   first difference: step %d (round %d, sequence %u) row %zu col %zu\n",steps_,r_,q_,(z/ST-TOPY)/CH,(z%ST/4-x0())/CW);shot("scroll-bad.png");}}free(a_);free(c_);}
+ vterm_screen_flush_damage(vs);shot("scroll.png");CK("scrolling by moving pixels draws exactly what a full redraw draws",!bad_&&steps_>300);
+ {uint8_t*a_=snap();ui=1;drawpin();uint8_t*l_=snap();for(int i=0;i<80;i++){SW("SECRET scrolling under the lock\r\n");}SW("\033[2L\033[4@\033[3S");uint8_t*b_=snap();CK("scrolling never draws on the lock screen",!memcmp(l_,b_,(size_t)ST*H));ui=0;leave();free(a_);free(l_);free(b_);}
+ setpage(PG_HOME);{uint8_t*a_=snap();for(int i=0;i<80;i++){SW("SECRET scrolling behind home\r\n");}SW("\033[2L\033[4@\033[3S");uint8_t*b_=snap();CK("nor on home",!memcmp(a_,b_,(size_t)ST*H));free(a_);free(b_);}
+ setpage(PG_APP);{uint8_t*a_=snap();damage(all_,0);uint8_t*b_=snap();CK("back on the terminal it is all there",!memcmp(a_+o_,b_+o_,n_));free(a_);free(b_);}
+ /* present(): frames are drawn in fb and only a finished one reaches the screen, on the page not shown */
+ {uint8_t*sv_=calloc((size_t)ST,2*(size_t)H);int fd0_=fbd;fbd=-1;scr=sv_;npg=2;shown=0;size_t P_=(size_t)ST*H;
+  rect(0,0,W,H,1,2,3);CK("drawing does not touch the screen",!sv_[0]&&!sv_[P_]);present();CK("present copies the frame to the hidden page and shows it",shown==1&&v.yoffset==(unsigned)H&&!memcmp(sv_+P_,fb,P_)&&!sv_[0]&&!dirty);
+  rect(0,0,W,H/2,4,5,6);CK("the next frame is drawn off screen too",!memcmp(sv_+P_,sv_+P_,P_)&&((uint32_t*)sv_)[0]==0&&((uint32_t*)(sv_+P_))[0]==px(1,2,3));present();
+  CK("and shown on the other page",shown==0&&v.yoffset==0&&!memcmp(sv_,fb,P_)&&((uint32_t*)(sv_+P_))[0]==px(1,2,3));
+  npg=1;rect(0,0,W,H,7,8,9);present();CK("one page only: copied and shown at once",shown==0&&!memcmp(sv_,fb,P_));
+  scr=0;npg=1;shown=0;fbd=fd0_;free(sv_);redraw();}
+}
 int fl=open(TAP_FILE,O_RDWR|O_CREAT,0600);flock(fl,LOCK_EX);SW("\033[?1000h\033[?1006h");srand(1);strcpy(pin,"90817263");pinl=8;storepin();wipe();int esc=0,was=0;for(int i=0;i<FUZZ;i++){struct touch*t=&T[rand()%4];t->x=rand()%W;t->y=rand()%H;if(!t->down)tdown(t);else if(rand()%2)tmove(t);else tup(t);if(i%997==0)setpower(1);if(i%5000==0&&!ui)lock();if(was==1&&ui!=1)esc++;was=ui;if(!haspin())esc++;if(pwr>1)pwr=1;if(ui==6){ui=1;drawpin();}if(i%7==0){t->t-=500;ttick();}char b[4096];while(read(pp[0],b,4096)>0);}
 vend();CK("random touches never escaped the lock",!esc);kill(mp,SIGKILL);waitpid(mp,0,0);unlink(MUSIC_SOCK);unlink(PIN_FILE);printf("fuzz done, failed checks=%d\n",tfail);return tfail!=0;}

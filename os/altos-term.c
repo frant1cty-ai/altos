@@ -111,7 +111,11 @@
 #define MAXR 6
 #define MAXK 12
 static int W, H, ST, COLS, ROWS, TOPY = 64, KBY, fbd, pty_fd, on = 1;
-static uint8_t *fb; static struct fb_var_screeninfo v;
+/* fb is where everything is drawn: a buffer in memory, never the screen itself. present() copies a finished frame to the
+   hidden half of the screen memory (scr, two pages when the driver has room) and pans to it at the next refresh, so a
+   half-drawn frame is never shown (drawing straight onto the shown page made the lock screen flash on each digit, home
+   flash on taps and the terminal glitch while scrolling). */
+static uint8_t *fb, *scr; static int npg = 1, shown; static long lastpres; static struct fb_var_screeninfo v;
 static FT_Library ftl; static FT_Face face[2]; static int nface, base;
 static VTerm *vt; static VTermScreen *vs; static VTermPos cur; static int curvis = 1, dirty = 1;
 static int shift, ctrl, alt, sym, hidden, ui; /* ui: 0 normal, else a PIN screen (6: powering off) */
@@ -231,12 +235,36 @@ static void cell(int row, int col) {
 ul:
   if (c.attrs.underline) rect(x, y + CH - 4, w, 2, f.rgb.red, f.rgb.green, f.rgb.blue);
 }
+/* A scroll moves the pixels instead of drawing every cell again. Damage is reported per cell (TERM_DAMAGE), so libvterm
+   calls back in order and the pixels always match its cells when a move comes; its merged SCROLL mode keeps damage pending
+   across a scroll and cannot always move it along, which left stale characters. Refused (vterm then damages dest, drawn
+   cell by cell, which cell() filters) whenever the terminal may not or does not fully show: locked, another page, a call,
+   a picture. */
+#define TERM_DAMAGE VTERM_DAMAGE_CELL
+static int moverect(VTermRect d, VTermRect s, void *u) {
+  (void)u; if (ui || page != PG_APP || cs || pshow || vfull || vshow) return 0;
+  int x = x0() + s.start_col * CW, dx = x0() + d.start_col * CW, w = (s.end_col - s.start_col) * CW, n = (s.end_row - s.start_row) * CH;
+  int sy = TOPY + s.start_row * CH, dy = TOPY + d.start_row * CH;
+  if (w <= 0 || n <= 0 || x < 0 || dx < 0 || x + w > W || dx + w > W || sy < TOPY || dy < TOPY || sy + n > KBY || dy + n > KBY) return 0;
+  if (dy < sy) for (int j = 0; j < n; j++) memmove(fb + (size_t)(dy + j) * ST + dx * 4, fb + (size_t)(sy + j) * ST + x * 4, (size_t)w * 4);
+  else for (int j = n - 1; j >= 0; j--) memmove(fb + (size_t)(dy + j) * ST + dx * 4, fb + (size_t)(sy + j) * ST + x * 4, (size_t)w * 4);
+  /* the cursor is drawn into its cell: where it was carried to, and where it is (it does not move with the text), draw again */
+  if (cur.row >= s.start_row && cur.row < s.end_row && cur.col >= s.start_col && cur.col < s.end_col) cell(cur.row + d.start_row - s.start_row, cur.col + d.start_col - s.start_col);
+  if (cur.row >= d.start_row && cur.row < d.end_row && cur.col >= d.start_col && cur.col < d.end_col) cell(cur.row, cur.col);
+  dirty = 1; return 1;
+}
 static int damage(VTermRect r, void *u) { (void)u; for (int i = r.start_row; i < r.end_row; i++) for (int j = r.start_col; j < r.end_col; j++) cell(i, j); dirty = 1; return 1; }
 static int movecur(VTermPos p, VTermPos o, int vis, void *u) { (void)u; cur = p; curvis = vis; cell(o.row, o.col); cell(p.row, p.col); dirty = 1; return 1; }
 static int prop(VTermProp p, VTermValue *val, void *u) { (void)u; if (p == VTERM_PROP_CURSORVISIBLE) { curvis = val->boolean; cell(cur.row, cur.col); dirty = 1; } return 1; }
-static VTermScreenCallbacks cbs = {.damage = damage, .movecursor = movecur, .settermprop = prop};
+static VTermScreenCallbacks cbs = {.damage = damage, .moverect = moverect, .movecursor = movecur, .settermprop = prop};
 static void out(const char *s, size_t n, void *u) { (void)u; while (n) { ssize_t k = write(pty_fd, s, n); if (k < 0) { if (errno == EINTR) continue; if (errno == EAGAIN) { usleep(1000); continue; } return; } s += k; n -= k; } }
 
+static long now(void);
+static void present(void) { /* show the finished frame in fb (see fb above) */
+  dirty = 0; lastpres = now(); if (!scr) return;
+  if (scr != fb) { int t = npg > 1 ? !shown : 0; memcpy(scr + (size_t)t * ST * H, fb, (size_t)ST * H); shown = t; }
+  v.yoffset = (unsigned)shown * H; v.activate = FB_ACTIVATE_VBL; ioctl(fbd, FBIOPAN_DISPLAY, &v);
+}
 static void light(int n) { int d = open("/sys/class/leds/lcd-backlight/brightness", O_WRONLY | O_CLOEXEC); if (d >= 0) { dprintf(d, "%d", n); close(d); } }
 static long now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 /* ---- wallpaper: only behind the home screen and the lock screen (never under the terminal, a call or a PIN change).
@@ -597,8 +625,8 @@ static void setpower(int o) {
   if (ui == 6) return;
   last_in = now(); if (o == on) return;
   if (!o) vblock();
-  offt = 0; on = o; if (on) { cblank = 0; if (cs && (ui == 0 || ui == 1)) drawcall(1); /* never a stale screen under a call */ ioctl(fbd, FBIOBLANK, FB_BLANK_UNBLANK); status(1); dirty = 1; ioctl(fbd, FBIOPAN_DISPLAY, &v); light(bright); if (!ui) vredraw(); vallow(); }
-  else { light(0); bannert = 0; if (ui != 1) { if (haspin()) lock(); else if (ui) leave(); else dropt(); } else { wipe(); drawpin(); } ioctl(fbd, FBIOPAN_DISPLAY, &v); ioctl(fbd, FBIOBLANK, FB_BLANK_POWERDOWN); }
+  offt = 0; on = o; if (on) { cblank = 0; if (cs && (ui == 0 || ui == 1)) drawcall(1); /* never a stale screen under a call */ ioctl(fbd, FBIOBLANK, FB_BLANK_UNBLANK); status(1); present(); light(bright); if (!ui) vredraw(); vallow(); }
+  else { light(0); bannert = 0; if (ui != 1) { if (haspin()) lock(); else if (ui) leave(); else dropt(); } else { wipe(); drawpin(); } present(); ioctl(fbd, FBIOBLANK, FB_BLANK_POWERDOWN); }
 }
 static int idle(void) { /* sleep timer; returns the longest the poll may wait */
   if (!on || !sleeps[sleepi]) return 5000;
@@ -760,7 +788,7 @@ static void vheat(int hot) { if (vsock < 0) return; if (hot >= 57 && !vhot) { vh
 static void poweroff_tap(void) { /* two separate taps, 0.4 to 4 s apart */
   long d = now() - offt; if (offt && d < 400) return;
   if (!offt || d > 4000) { offt = now(); drawitem(page == PG_HOME ? A_OFF : S_OFF, 0); return; }
-  offt = 0; saveui(); dropt(); vblock(); vend(); ui = 6; rect(0, 0, W, H, 20, 20, 19); logo(W / 2 - logow(380) / 2, H / 2 - 520, 380); ctext("Powering off...", H / 2, 48, 234, 230, 222); dirty = 1; v.yoffset = 0; ioctl(fbd, FBIOPAN_DISPLAY, &v); POWEROFF();
+  offt = 0; saveui(); dropt(); vblock(); vend(); ui = 6; rect(0, 0, W, H, 20, 20, 19); logo(W / 2 - logow(380) / 2, H / 2 - 520, 380); ctext("Powering off...", H / 2, 48, 234, 230, 222); present(); POWEROFF();
 }
 static void offtick(void) { if (offt && now() - offt > 4000) { offt = 0; if (!ui) drawitem(page == PG_HOME ? A_OFF : S_OFF, 0); } }
 __attribute__((unused)) static void spawn(const char *cmd) { /* run a command that outlives nothing of ours: no shared descriptors, no zombie */
@@ -1019,7 +1047,7 @@ static void uload(int alert) {
    power brings back the call screen, and the end of the call turns it back on. */
 static void calltick(void) {
   if (cs != 2 || !on || ui == 6 || !conn_t || now() - conn_t < 10000 || now() - last_in < 10000) return;
-  dropt(); cblank = 1; on = 0; light(0); ioctl(fbd, FBIOPAN_DISPLAY, &v); ioctl(fbd, FBIOBLANK, FB_BLANK_POWERDOWN);
+  dropt(); cblank = 1; on = 0; light(0); present(); ioctl(fbd, FBIOBLANK, FB_BLANK_POWERDOWN);
 }
 static void callup(struct touch *t) { /* a released tap on the call screen */
   int b = t->sp; if (t->gen != cgen || !cs || !on || ui == 6 || b < 0) return;
@@ -1294,7 +1322,9 @@ int main(int argc, char **argv) {
   struct fb_fix_screeninfo f; fbd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
   if (fbd < 0 || ioctl(fbd, FBIOGET_VSCREENINFO, &v) || ioctl(fbd, FBIOGET_FSCREENINFO, &f)) { perror("fb0"); return 1; }
   W = v.xres; H = v.yres; ST = f.line_length; size_t n = (size_t)ST * H;
-  fb = mmap(0, n, PROT_READ | PROT_WRITE, MAP_SHARED, fbd, 0); if (fb == MAP_FAILED) { perror("mmap"); return 1; }
+  npg = v.yres_virtual >= 2 * v.yres && f.smem_len >= 2 * n ? 2 : 1; /* the boot animation uses the same two pages */
+  scr = mmap(0, n * npg, PROT_READ | PROT_WRITE, MAP_SHARED, fbd, 0); if (scr == MAP_FAILED) { perror("mmap"); return 1; }
+  if (!(fb = malloc(n))) { fb = scr; npg = 1; } /* no memory to spare: draw on the screen as before */
   const char *fp[] = {"/usr/share/fonts/dejavu/DejaVuSansMono.ttf", "/usr/share/fonts/dejavu/DejaVuSans.ttf"};
   if (FT_Init_FreeType(&ftl)) return 1;
   for (int i = 0; i < 2; i++) if (!FT_New_Face(ftl, fp[i], 0, &face[nface])) { FT_Set_Pixel_Sizes(face[nface], 0, 29); nface++; }
@@ -1304,7 +1334,7 @@ int main(int argc, char **argv) {
   rect(0, 0, W, H, 20, 20, 19);
   vt = vterm_new(ROWS, COLS); vterm_set_utf8(vt, 1); vs = vterm_obtain_screen(vt);
   VTermColor fg, bg; vterm_color_rgb(&fg, 234, 230, 222); vterm_color_rgb(&bg, 20, 20, 19); vterm_state_set_default_colors(vterm_obtain_state(vt), &fg, &bg);
-  vterm_screen_set_callbacks(vs, &cbs, 0); vterm_screen_enable_altscreen(vs, 1); vterm_screen_set_damage_merge(vs, VTERM_DAMAGE_SCROLL); vterm_output_set_callback(vt, out, 0);
+  vterm_screen_set_callbacks(vs, &cbs, 0); vterm_screen_enable_altscreen(vs, 1); vterm_screen_set_damage_merge(vs, TERM_DAMAGE); vterm_output_set_callback(vt, out, 0);
   struct winsize ws = {.ws_row = ROWS, .ws_col = COLS, .ws_xpixel = W, .ws_ypixel = KBY};
   int tfd = bykey("fts_ts"), pfd = bykey("qpnp_pon"), gfd = bykey("soc:gpio_keys"); /* power + volume down; volume up */
   if (tfd >= 0 && ioctl(tfd, EVIOCGRAB, 1)) perror("altos-term: touch grab failed, another process holds it");
@@ -1318,7 +1348,8 @@ int main(int argc, char **argv) {
   ioctl(fbd, FBIOBLANK, FB_BLANK_UNBLANK); light(bright); last_in = now(); long nextst = 0;
   int slot = 0, tid[10]; for (int i = 0; i < 10; i++) tid[i] = -1;
   while (!quit) {
-    if (dirty && on) { v.yoffset = 0; v.activate = FB_ACTIVATE_VBL; ioctl(fbd, FBIOPAN_DISPLAY, &v); dirty = 0; }
+    long wait = 16 - (now() - lastpres); /* at most one frame a refresh (60 Hz): a page is never written while it may still be shown */
+    if (dirty && on && wait <= 0) present();
     phconnect();
     struct pollfd p[7] = {{pty_fd, POLLIN, 0}, {tfd, POLLIN, 0}, {pfd, POLLIN, 0}, {vsock, POLLIN, 0}, {gfd, POLLIN, 0}, {phfd, POLLIN, 0}, {pino, POLLIN, 0}};
     int a = ttick(), b_ = idle(); if (a < 0 || b_ < a) a = b_;
@@ -1327,7 +1358,7 @@ int main(int argc, char **argv) {
     bantick(); if (bannert && (a < 0 || a > 500)) a = 500;
     calltick(); if (conn_t && on && (a < 0 || a > 1000)) a = 1000;
     mtick(); if (msync_until && (a < 0 || a > 1000)) a = 1000;
-    if (dirty && on) a = 0;
+    if (dirty && on && (a < 0 || a > wait)) a = wait > 0 ? wait : 0;
     if (phfd < 0 && (a < 0 || a > 5000)) a = 5000;
     if (poll(p, 7, a) < 0) { if (errno != EINTR) break; continue; }
     if (on && now() >= nextst) { status(0); nextst = now() + 5000; }

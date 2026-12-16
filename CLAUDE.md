@@ -102,6 +102,16 @@ one install `tools/install-signal.sh`: altos-term, altos-phoned, the cheat sheet
 - Tests on the merge: altos-term 555 checks, test_phoned 50. Backups on the phone: altos-term.good (the boot-splash build),
   .good-12h (12-hour build); altos-phoned.good (the Dec 14 gcc build; the Dec 1 copy was replaced).
 
+Written and tested here, NOT installed on the phone yet (2026-12-16), branch `smooth-draw` (flicker fix, altos-term only):
+- altos-term draws into a buffer in memory (`fb`) and `present()` copies each finished frame to the hidden one of the screen's
+  two pages (`scr`) and pans to it, at most every 16 ms. Before, it drew straight onto the shown page, so the lock screen
+  flashed on each PIN digit, home flashed on taps and the terminal glitched while scrolling. Never pan from anywhere else.
+- Terminal scrolls move pixels (vterm `moverect`) instead of redrawing every cell; damage is per cell (`TERM_DAMAGE`),
+  because libvterm's merged SCROLL mode can leave stale characters with moverect. The cursor cell is redrawn after a move.
+- Tests: altos-term 564 checks (new: scrolling equals a full redraw over 640 steps with regions, IL/DL, SU/SD, ICH/DCH;
+  never drawn while locked or on home; present() pages); each new rule broken on purpose fails its test. test_phoned 50.
+  Install: `tools/mkbins.sh`, then altos-term only (keep `.good`), reboot. Not yet tried on the phone.
+
 Open, offered but not started: speakerphone (needs Android's ACDB echo-cancel calibration), in-call keypad and call
 volume, VoLTE (needs `imsdatadaemon` / an IMS data connection; Telus may not allow the model), emergency calling (plan given,
 not approved), Spotify (written, not yet installed: see below),
@@ -110,7 +120,7 @@ an on-screen Wi-Fi picker, removing Android's 7 leftover folders (`/apex /app-st
 
 ## How-to
 - Reach the phone: `sh tools/ssh.sh 'command'` over USB (it says "AltOS USB interface not found" when unplugged).
-  Screen capture: `dd if=/dev/fb0 bs=4352 count=2160` (1080x2160 RGBA, stride 4352). Restart: `/usr/sbin/altos-reboot`
+  Screen capture: `dd if=/dev/fb0 bs=4352 count=2160 skip=$(cut -d, -f2 /sys/class/graphics/fb0/pan)` (the page shown: altos-term alternates two) (1080x2160 RGBA, stride 4352). Restart: `/usr/sbin/altos-reboot`
   (to fastboot: `altos-reboot bootloader`).
 - Install pattern: tar the files to a `mktemp` folder on the phone, check `sha256sum -c`, keep the old file as `.good`,
   `cp` to `X.new` then `mv`, `sync`, reboot. After boot check: `phone list`, `dmesg | grep altos-audio:`, and that only
